@@ -1,5 +1,15 @@
-// import {
-//   "username/moondedup" @lib,
-// }
+import {
+  "joejoy-oss/moondedup" @lib,
+  "joejoy-oss/moondedup/minhash",
+  "joejoy-oss/moondedup/quality",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+}
 
 pkgtype(kind: "executable")
+
+supported_targets = "native"

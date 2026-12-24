@@ -1,7 +1,519 @@
 ///|
-/// Entry point for the CLI or runnable program in this template.
-/// Keep main focused; move logic into the library package.
-/// Run with `moon run cmd/main` from the project root.
-fn main {
-  println("Hello")
+struct CliOptions {
+  mut subcommand : String
+  mut input_path : String
+  mut output_path : String
+  mut clusters_path : String
+  mut dropped_path : String
+  mut report_path : String
+  mut format : String
+  mut field : String
+  mut mode : String
+  mut threshold : Double
+  mut num_perm : Int32
+  mut ngram : Int32
+  mut max_hamming : Int32
+  mut bloom_items : Int32
+  mut bloom_fpr : Double
+  mut verify_jaccard : Bool
+  mut normalize : Bool
+  mut keep_policy : String
+  mut quality_filter : Bool
+  mut min_chars : Int32
+}
+
+///|
+fn CliOptions::default() -> CliOptions {
+  {
+    subcommand: "help",
+    input_path: "",
+    output_path: "",
+    clusters_path: "",
+    dropped_path: "",
+    report_path: "",
+    format: "jsonl",
+    field: "text",
+    mode: "hybrid",
+    threshold: 0.8,
+    num_perm: 128,
+    ngram: 5,
+    max_hamming: 3,
+    bloom_items: 100000,
+    bloom_fpr: 0.001,
+    verify_jaccard: true,
+    normalize: true,
+    keep_policy: "first",
+    quality_filter: false,
+    min_chars: 20,
+  }
+}
+
+///|
+fn print_usage() -> Unit {
+  let msg =
+    #|moondedup — High-performance LLM corpus deduplication & quality filtering CLI (MoonBit)
+    #|
+    #|USAGE:
+    #|  moondedup dedup --input <IN> [--output <OUT>] [OPTIONS]
+    #|  moondedup scurve [--threshold 0.8] [--num-perm 128]
+    #|  moondedup help
+    #|
+    #|DEDUP OPTIONS:
+    #|  -i, --input <PATH>          Input file path (JSONL, ChatML JSONL, or plain text)
+    #|  -o, --output <PATH>         Output file path for kept records
+    #|      --format <FMT>          jsonl | chatml | text  (default: jsonl)
+    #|      --field <KEY>           JSON text field name for jsonl format (default: text)
+    #|      --mode <MODE>           hybrid | minhash | exact | bloom | simhash (default: hybrid)
+    #|      --threshold <FLOAT>     MinHash Jaccard threshold in [0.05, 0.99] (default: 0.8)
+    #|      --num-perm <INT>        Number of MinHash permutations (default: 128)
+    #|      --ngram <INT>           Hybrid CJK/EN shingle n-gram size (default: 5)
+    #|      --max-hamming <INT>     Max Hamming distance for simhash mode 0..=7 (default: 3)
+    #|      --bloom-items <INT>     Expected items for bloom mode (default: 100000)
+    #|      --bloom-fpr <FLOAT>     Target FPR for bloom mode (default: 0.001)
+    #|      --no-verify             Skip signature Jaccard re-check inside LSH buckets
+    #|      --no-normalize          Disable lowercase/punctuation normalization
+    #|      --keep <POLICY>         first | longest | quality (default: first)
+    #|      --quality-filter        Enable FineWeb/Gopher heuristic quality filtering
+    #|      --min-chars <INT>       Minimum char count when quality-filter is on (default: 20)
+    #|      --clusters <PATH>       Write duplicate clusters JSONL audit file
+    #|      --dropped <PATH>        Write dropped records with reasons to JSONL file
+    #|      --report <PATH>         Write structured JSON summary report
+  println(msg)
+}
+
+///|
+fn parse_args(args : Array[String]) -> Result[CliOptions, String] {
+  let opts = CliOptions::default()
+  if args.length() <= 1 {
+    return Ok(opts)
+  }
+  let mut idx = 1
+  let first = args[1]
+  if first == "dedup" || first == "scurve" || first == "help" {
+    opts.subcommand = first
+    idx = 2
+  } else if first == "-h" || first == "--help" {
+    opts.subcommand = "help"
+    return Ok(opts)
+  } else {
+    opts.subcommand = "dedup"
+  }
+
+  let next_val = fn(flag : String) -> Result[String, String] {
+    if idx + 1 >= args.length() {
+      Err("missing value for " + flag)
+    } else {
+      idx += 1
+      Ok(args[idx])
+    }
+  }
+
+  while idx < args.length() {
+    let arg = args[idx]
+    match arg {
+      "-h" | "--help" => {
+        opts.subcommand = "help"
+        return Ok(opts)
+      }
+      "-i" | "--input" =>
+        match next_val(arg) {
+          Ok(v) => opts.input_path = v
+          Err(e) => return Err(e)
+        }
+      "-o" | "--output" =>
+        match next_val(arg) {
+          Ok(v) => opts.output_path = v
+          Err(e) => return Err(e)
+        }
+      "--clusters" =>
+        match next_val(arg) {
+          Ok(v) => opts.clusters_path = v
+          Err(e) => return Err(e)
+        }
+      "--dropped" =>
+        match next_val(arg) {
+          Ok(v) => opts.dropped_path = v
+          Err(e) => return Err(e)
+        }
+      "--report" =>
+        match next_val(arg) {
+          Ok(v) => opts.report_path = v
+          Err(e) => return Err(e)
+        }
+      "--format" =>
+        match next_val(arg) {
+          Ok(v) => opts.format = v
+          Err(e) => return Err(e)
+        }
+      "--field" =>
+        match next_val(arg) {
+          Ok(v) => opts.field = v
+          Err(e) => return Err(e)
+        }
+      "--mode" =>
+        match next_val(arg) {
+          Ok(v) => opts.mode = v
+          Err(e) => return Err(e)
+        }
+      "--keep" =>
+        match next_val(arg) {
+          Ok(v) => opts.keep_policy = v
+          Err(e) => return Err(e)
+        }
+      "--threshold" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.threshold = @string.parse_double(v) catch {
+              _ => return Err("invalid --threshold float: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--bloom-fpr" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.bloom_fpr = @string.parse_double(v) catch {
+              _ => return Err("invalid --bloom-fpr float: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--num-perm" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.num_perm = @string.parse_int(v) catch {
+              _ => return Err("invalid --num-perm int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--ngram" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.ngram = @string.parse_int(v) catch {
+              _ => return Err("invalid --ngram int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--max-hamming" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.max_hamming = @string.parse_int(v) catch {
+              _ => return Err("invalid --max-hamming int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--bloom-items" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.bloom_items = @string.parse_int(v) catch {
+              _ => return Err("invalid --bloom-items int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--min-chars" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.min_chars = @string.parse_int(v) catch {
+              _ => return Err("invalid --min-chars int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
+      "--no-verify" => opts.verify_jaccard = false
+      "--no-normalize" => opts.normalize = false
+      "--quality-filter" => opts.quality_filter = true
+      _ => return Err("unknown argument: " + arg)
+    }
+    idx += 1
+  }
+  Ok(opts)
+}
+
+///|
+fn build_config(opts : CliOptions) -> Result[@lib.DedupConfig, String] {
+  let mode : @lib.DedupMode = match opts.mode {
+    "hybrid" => Hybrid
+    "minhash" => MinHash
+    "exact" => Exact
+    "bloom" => ExactBloom(expected_items=opts.bloom_items, fpr=opts.bloom_fpr)
+    "simhash" => SimHash(max_hamming=opts.max_hamming)
+    other => return Err("unsupported --mode: " + other)
+  }
+  let keep_policy : @lib.KeepPolicy = match opts.keep_policy {
+    "first" => First
+    "longest" => Longest
+    "quality" => HighestQuality
+    other => return Err("unsupported --keep policy: " + other)
+  }
+  let q_default = @quality.QualityConfig::default()
+  let q_cfg : @quality.QualityConfig = {
+    ..q_default,
+    min_chars: opts.min_chars,
+  }
+  Ok({
+    mode,
+    threshold: opts.threshold,
+    num_perm: opts.num_perm,
+    ngram: opts.ngram,
+    verify_jaccard: opts.verify_jaccard,
+    seed: 42UL,
+    normalize: opts.normalize,
+    quality_filter: opts.quality_filter,
+    quality_config: q_cfg,
+    keep_policy,
+  })
+}
+
+///|
+fn extract_line_text(
+  line : String,
+  format : String,
+  field : String,
+) -> Result[String, String] {
+  match format {
+    "text" => Ok(line)
+    "jsonl" => {
+      let parsed = @json.parse(line) catch { _ => return Err("invalid_json") }
+      match parsed {
+        Object(map) =>
+          match map.get(field) {
+            Some(String(s)) => Ok(s)
+            _ => Err("missing_field")
+          }
+        _ => Err("json_not_object")
+      }
+    }
+    "chatml" => {
+      let parsed = @json.parse(line) catch { _ => return Err("invalid_json") }
+      match @quality.extract_chatml_text(parsed) {
+        Ok(s) => Ok(s)
+        Err(_) => Err("invalid_chatml")
+      }
+    }
+    _ => Err("unsupported_format")
+  }
+}
+
+///|
+fn run_scurve(opts : CliOptions) -> Unit {
+  let p = @minhash.MinHashParams::from_threshold(
+    opts.threshold,
+    num_perm=opts.num_perm,
+  )
+  println(
+    "MinHash LSH Optimal Parameters: threshold=\{p.threshold}, num_perm=\{p.num_perm} => bands=\{p.bands}, rows=\{p.rows}",
+  )
+  println("Jaccard(s)\tP(candidate)")
+  let points = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]
+  for s in points {
+    let prob = @minhash.lsh_hit_probability(s, p.bands, p.rows)
+    println("\{s}\t\t\{prob}")
+  }
+}
+
+///|
+async fn write_line_buffered(
+  writer : @io.BufferedWriter[@fs.File],
+  line : String,
+) -> Unit {
+  writer.write(@utf8.encode(line + "\n"))
+}
+
+///|
+async fn run_dedup(opts : CliOptions) -> Unit {
+  if opts.input_path.length() == 0 {
+    println("Error: --input <PATH> is required")
+    @env.exit(1)
+  }
+  let config = match build_config(opts) {
+    Ok(c) => c
+    Err(msg) => {
+      println("Error: " + msg)
+      @env.exit(1)
+    }
+  }
+  let t0 = @env.now()
+  let engine = @lib.StreamingEngine::new(config~)
+
+  // Pass 1: Streaming ingest (raw text is never stored in memory)
+  let in_file = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
+  let mut line_count = 0
+  let mut input_bytes = 0L
+  for ;; {
+    match in_file.text.read_line() {
+      None => break
+      Some(raw_line) => {
+        let line = raw_line.trim_end(chars="\r\n").to_owned()
+        if line.length() == 0 {
+          continue
+        }
+        input_bytes += line.length().to_int64() + 1L
+        line_count += 1
+        match extract_line_text(line, opts.format, opts.field) {
+          Ok(text) => ignore(engine.ingest(text))
+          Err(tag) => ignore(engine.ingest_rejected(tag))
+        }
+      }
+    }
+  }
+  in_file.close()
+
+  let t1 = @env.now()
+  let result = engine.finalize()
+  let t2 = @env.now()
+
+  // Pass 2: Streaming write kept records (and optional dropped records)
+  if opts.output_path.length() > 0 || opts.dropped_path.length() > 0 {
+    let in2 = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
+    let out_file : @fs.File? = if opts.output_path.length() > 0 {
+      Some(
+        @fs.open(
+          opts.output_path,
+          mode=@fs.Mode::WriteOnly,
+          create_mode=@fs.CreateMode::CreateOrTruncate,
+        ),
+      )
+    } else {
+      None
+    }
+    let out_writer : @io.BufferedWriter[@fs.File]? = match out_file {
+      Some(f) => Some(@io.BufferedWriter(f, size=65536))
+      None => None
+    }
+    let drop_file : @fs.File? = if opts.dropped_path.length() > 0 {
+      Some(
+        @fs.open(
+          opts.dropped_path,
+          mode=@fs.Mode::WriteOnly,
+          create_mode=@fs.CreateMode::CreateOrTruncate,
+        ),
+      )
+    } else {
+      None
+    }
+    let drop_writer : @io.BufferedWriter[@fs.File]? = match drop_file {
+      Some(f) => Some(@io.BufferedWriter(f, size=65536))
+      None => None
+    }
+
+    let mut doc_id = 0
+    for ;; {
+      match in2.text.read_line() {
+        None => break
+        Some(raw_line) => {
+          let line = raw_line.trim_end(chars="\r\n").to_owned()
+          if line.length() == 0 {
+            continue
+          }
+          if doc_id < result.keep_mask.length() {
+            if result.keep_mask[doc_id] {
+              match out_writer {
+                Some(w) => write_line_buffered(w, line)
+                None => ()
+              }
+            } else {
+              match drop_writer {
+                Some(w) => {
+                  let entry = Json::object({
+                    "doc_id": Json::number(doc_id.to_double()),
+                    "reason": Json::string(result.drop_reasons[doc_id]),
+                    "raw": Json::string(line),
+                  })
+                  write_line_buffered(w, entry.stringify())
+                }
+                None => ()
+              }
+            }
+          }
+          doc_id += 1
+        }
+      }
+    }
+    in2.close()
+    match out_writer {
+      Some(w) => w.flush()
+      None => ()
+    }
+    match out_file {
+      Some(f) => f.close()
+      None => ()
+    }
+    match drop_writer {
+      Some(w) => w.flush()
+      None => ()
+    }
+    match drop_file {
+      Some(f) => f.close()
+      None => ()
+    }
+  }
+
+  // Optional duplicate clusters JSONL export
+  if opts.clusters_path.length() > 0 {
+    let cf = @fs.open(
+      opts.clusters_path,
+      mode=@fs.Mode::WriteOnly,
+      create_mode=@fs.CreateMode::CreateOrTruncate,
+    )
+    let cw = @io.BufferedWriter(cf, size=65536)
+    for c in result.clusters {
+      write_line_buffered(cw, c.to_json().stringify())
+    }
+    cw.flush()
+    cf.close()
+  }
+
+  let t3 = @env.now()
+  let total_ms = (t3 - t0).to_double()
+  let ingest_ms = (t1 - t0).to_double()
+  let cluster_ms = (t2 - t1).to_double()
+  let write_ms = (t3 - t2).to_double()
+  let r = result.report
+
+  let full_report = Json::object({
+    "mode": Json::string(opts.mode),
+    "format": Json::string(opts.format),
+    "keep_policy": Json::string(opts.keep_policy),
+    "input_bytes": Json::number(input_bytes.to_double()),
+    "elapsed_ms": Json::number(total_ms),
+    "ingest_ms": Json::number(ingest_ms),
+    "cluster_ms": Json::number(cluster_ms),
+    "write_ms": Json::number(write_ms),
+    "summary": r.to_json(),
+  })
+
+  if opts.report_path.length() > 0 {
+    @fs.write_text(opts.report_path, full_report.stringify(indent=2) + "\n")
+  }
+
+  println("moondedup completed (\{opts.mode}, \{line_count} docs)")
+  println(
+    "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, quality=\{r.dropped_quality})",
+  )
+  println(
+    "  clusters: \{r.cluster_count} (exact=\{r.exact_clusters}, near=\{r.near_clusters}, bands=\{r.bands}, rows=\{r.rows})",
+  )
+  println(
+    "  timing: total=\{total_ms}ms (ingest=\{ingest_ms}ms, cluster=\{cluster_ms}ms, write=\{write_ms}ms)",
+  )
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  let opts = match parse_args(args) {
+    Ok(o) => o
+    Err(msg) => {
+      println("Argument error: " + msg)
+      print_usage()
+      @env.exit(1)
+    }
+  }
+  match opts.subcommand {
+    "help" => print_usage()
+    "scurve" => run_scurve(opts)
+    "dedup" => run_dedup(opts)
+    other => {
+      println("Unknown subcommand: " + other)
+      print_usage()
+      @env.exit(1)
+    }
+  }
 }

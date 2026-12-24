@@ -184,9 +184,12 @@ pub struct StreamingEngine {
 pub fn StreamingEngine::new(
   config~ : DedupConfig = DedupConfig::default(),
 ) -> StreamingEngine {
+  let (fp_w, fn_w) = if config.verify_jaccard { (0.2, 0.8) } else { (0.5, 0.5) }
   let params = @minhash.MinHashParams::from_threshold(
     config.threshold,
     num_perm=config.num_perm,
+    fp_weight=fp_w,
+    fn_weight=fn_w,
   )
   let hasher = @minhash.MinHasher::new(params, seed=config.seed)
   let lsh = match config.mode {

@@ -6,6 +6,7 @@ package "joejoy-oss/moondedup/cmd/main"
 // Errors
 
 // Types and methods
+type CliOptions
 
 // Type aliases
 
