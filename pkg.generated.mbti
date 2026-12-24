@@ -1,0 +1,112 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup"
+
+import {
+  "joejoy-oss/moondedup/hash",
+  "joejoy-oss/moondedup/minhash",
+  "joejoy-oss/moondedup/quality",
+  "joejoy-oss/moondedup/simhash",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/hashmap",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn dedup_texts(Array[String], config? : DedupConfig) -> DedupResult
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DedupConfig {
+  mode : DedupMode
+  threshold : Double
+  num_perm : Int32
+  ngram : Int32
+  verify_jaccard : Bool
+  seed : UInt64
+  normalize : Bool
+  quality_filter : Bool
+  quality_config : @quality.QualityConfig
+  keep_policy : KeepPolicy
+}
+pub fn DedupConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DedupMode {
+  Exact
+  ExactBloom(expected_items~ : Int32, fpr~ : Double)
+  MinHash
+  SimHash(max_hamming~ : Int32)
+  Hybrid
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DedupReport {
+  total_docs : Int32
+  kept_docs : Int32
+  dropped_quality : Int32
+  dropped_exact : Int32
+  dropped_near : Int32
+  cluster_count : Int32
+  exact_clusters : Int32
+  near_clusters : Int32
+  bands : Int32
+  rows : Int32
+  quality_rejects : Map[String, Int32]
+}
+pub fn DedupReport::drop_ratio(Self) -> Double
+pub fn DedupReport::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DedupResult {
+  keep_mask : Array[Bool]
+  drop_reasons : Array[String]
+  clusters : Array[DuplicateCluster]
+  report : DedupReport
+}
+
+type DocMeta
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DuplicateCluster {
+  cluster_id : Int32
+  kept_doc : Int32
+  dropped_docs : Array[Int32]
+  kind : String
+}
+pub fn DuplicateCluster::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum KeepPolicy {
+  First
+  Longest
+  HighestQuality
+}
+
+pub struct StreamingEngine {
+  config : DedupConfig
+  params : @minhash.MinHashParams
+  hasher : @minhash.MinHasher
+  lsh : @minhash.LshIndex?
+  sim_index : @simhash.SimHashIndex?
+  bloom : @hash.BloomFilter?
+  exact_map : @hashmap.HashMap[(UInt64, UInt64), Array[Int32]]
+  exact_keys_order : Array[(UInt64, UInt64)]
+  near_to_orig : Array[Int32]
+  metas : Array[DocMeta]
+  keep_mask : Array[Bool]
+  drop_reasons : Array[String]
+  quality_rejects : Map[String, Int32]
+  mut total_docs : Int32
+  mut dropped_quality : Int32
+  mut dropped_exact : Int32
+}
+pub fn StreamingEngine::finalize(Self) -> DedupResult
+pub fn StreamingEngine::ingest(Self, String) -> Int32
+pub fn StreamingEngine::ingest_rejected(Self, String) -> Int32
+pub fn StreamingEngine::new(config? : DedupConfig) -> Self
+
+// Type aliases
+
+// Traits

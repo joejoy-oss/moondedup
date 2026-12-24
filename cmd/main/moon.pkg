@@ -1,0 +1,5 @@
+// import {
+//   "username/moondedup" @lib,
+// }
+
+pkgtype(kind: "executable")

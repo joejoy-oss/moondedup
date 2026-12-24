@@ -1,0 +1,66 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup/minhash"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/hashmap",
+}
+
+// Values
+pub fn lsh_hit_probability(Double, Int32, Int32) -> Double
+
+// Errors
+
+// Types and methods
+pub struct LshIndex {
+  params : MinHashParams
+  tables : Array[@hashmap.HashMap[UInt64, Array[Int32]]]
+  signatures : Array[MinHashSignature?]
+  store_signatures : Bool
+  mut doc_count : Int32
+}
+pub fn LshIndex::build_clusters(Self, verify_threshold? : Double?, max_bucket_verify? : Int32) -> Array[Array[Int32]]
+pub fn LshIndex::insert(Self, MinHashSignature) -> Int32
+pub fn LshIndex::len(Self) -> Int32
+pub fn LshIndex::new(MinHashParams, store_signatures? : Bool) -> Self
+pub fn LshIndex::query_candidates(Self, MinHashSignature) -> Array[Int32]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MinHashParams {
+  num_perm : Int32
+  bands : Int32
+  rows : Int32
+  threshold : Double
+}
+pub fn MinHashParams::custom(Int32, Int32, threshold? : Double) -> Self
+pub fn MinHashParams::from_threshold(Double, num_perm? : Int32, fp_weight? : Double, fn_weight? : Double) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct MinHashSignature {
+  values : FixedArray[UInt32]
+}
+pub fn MinHashSignature::jaccard(Self, Self) -> Double
+pub fn MinHashSignature::length(Self) -> Int32
+
+pub struct MinHasher {
+  params : MinHashParams
+  coeff_a : FixedArray[UInt64]
+  coeff_b : FixedArray[UInt64]
+}
+pub fn MinHasher::new(MinHashParams, seed? : UInt64) -> Self
+pub fn MinHasher::signature(Self, Array[UInt64]) -> MinHashSignature
+
+pub struct UnionFind {
+  parent : FixedArray[Int32]
+  rank : FixedArray[Int32]
+  size : Int32
+}
+pub fn UnionFind::clusters(Self, min_size? : Int32) -> Array[Array[Int32]]
+pub fn UnionFind::connected(Self, Int32, Int32) -> Bool
+pub fn UnionFind::find(Self, Int32) -> Int32
+pub fn UnionFind::new(Int32) -> Self
+pub fn UnionFind::union(Self, Int32, Int32) -> Bool
+
+// Type aliases
+
+// Traits

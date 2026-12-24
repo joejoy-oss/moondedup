@@ -1,0 +1,51 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup/quality"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn evaluate_chatml(@json.Json, config? : QualityConfig) -> QualityOutcome
+
+pub fn evaluate_text(String, config? : QualityConfig) -> QualityOutcome
+
+pub fn extract_chatml_text(@json.Json) -> Result[String, String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct QualityConfig {
+  min_chars : Int32
+  max_chars : Int32
+  min_tokens : Int32
+  min_alpha_cjk_ratio : Double
+  max_digit_ratio : Double
+  max_dup_line_ratio : Double
+}
+pub fn QualityConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct QualityOutcome {
+  passed : Bool
+  score : Double
+  reject : QualityReject?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QualityReject {
+  TooShort(chars~ : Int32, min_chars~ : Int32)
+  TooLong(chars~ : Int32, max_chars~ : Int32)
+  TooFewTokens(tokens~ : Int32, min_tokens~ : Int32)
+  LowAlphaCjkRatio(ratio~ : Double, min_ratio~ : Double)
+  HighDigitRatio(ratio~ : Double, max_ratio~ : Double)
+  HighDuplicateLineRatio(ratio~ : Double, max_ratio~ : Double)
+  InvalidChatML(reason~ : String)
+}
+pub fn QualityReject::tag(Self) -> String
+
+// Type aliases
+
+// Traits

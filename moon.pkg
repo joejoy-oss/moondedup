@@ -1,0 +1,8 @@
+import {
+  "joejoy-oss/moondedup/hash",
+  "joejoy-oss/moondedup/minhash",
+  "joejoy-oss/moondedup/quality",
+  "joejoy-oss/moondedup/shingle",
+  "joejoy-oss/moondedup/simhash",
+  "moonbitlang/core/hashmap",
+}

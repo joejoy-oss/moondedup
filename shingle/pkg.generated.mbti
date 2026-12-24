@@ -1,0 +1,32 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup/shingle"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn exact_jaccard(Array[UInt64], Array[UInt64]) -> Double
+
+pub fn is_cjk(Char) -> Bool
+
+pub fn normalize_text(String, config? : NormalizeConfig) -> String
+
+pub fn shingle_hashes(String, ngram? : Int32, normalize? : Bool) -> Array[UInt64]
+
+pub fn tokenize_hybrid(String, normalize? : Bool) -> Array[String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct NormalizeConfig {
+  lowercase : Bool
+  strip_punctuation : Bool
+  collapse_whitespace : Bool
+}
+pub fn NormalizeConfig::default() -> Self
+
+// Type aliases
+
+// Traits
