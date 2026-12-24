@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Check formatting and all targets (0 warnings)
+        run: |
+          moon version --all
+          moon check --deny-warn --target all
+
+      - name: Run unit & oracle tests across native, wasm-gc, and js
+        run: |
+          moon test --deny-warn --target native
+          moon test --deny-warn --target wasm-gc
+          moon test --deny-warn --target js
+
+      - name: Build Native release CLI & run E2E smoke test
+        run: |
+          moon build --target native --release
+          BIN=./_build/native/release/build/cmd/main/main.exe
+          "$BIN" scurve --threshold 0.8 --num-perm 128
+          "$BIN" dedup -i examples/sample_corpus.jsonl -o /tmp/clean.jsonl \
+            --clusters /tmp/clusters.jsonl --report /tmp/report.json \
+            --quality-filter --threshold 0.7 --ngram 4 --keep longest
+          cat /tmp/report.json

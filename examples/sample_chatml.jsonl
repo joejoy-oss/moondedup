@@ -1,0 +1,4 @@
+{"messages": [{"role": "system", "content": "You are a helpful AI assistant."}, {"role": "user", "content": "Explain MinHash LSH deduplication for LLM pretraining datasets."}, {"role": "assistant", "content": "MinHash approximates Jaccard similarity via random permutations, and LSH bands group likely duplicates in near-linear time."}]}
+{"messages": [{"role": "system", "content": "You are a helpful AI assistant."}, {"role": "user", "content": "Explain MinHash LSH deduplication for LLM pretraining datasets."}, {"role": "assistant", "content": "MinHash approximates Jaccard similarity via random permutations, and LSH bands group likely duplicates in near-linear time!"}]}
+{"messages": [{"role": "user", "content": "用中文解释一下什么是 SimHash 汉明距离去重？"}, {"role": "assistant", "content": "SimHash 将高维文本特征投影为 64 位指纹，相似文档的汉明距离很小，可以通过多表分块鸽巢原理在常数时间内召回候选重复对。"}]}
+{"messages": [{"role": "invalid_role", "content": "This broken record should be rejected by the ChatML validator."}]}
