@@ -1,0 +1,55 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup/pii"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn redact_pii(String, config? : PiiConfig) -> RedactResult
+
+pub fn scan_pii(String, config? : PiiConfig) -> Array[PiiMatch]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct PiiConfig {
+  emails : Bool
+  phones : Bool
+  ipv4 : Bool
+  api_keys : Bool
+  jwts : Bool
+  private_keys : Bool
+}
+pub fn PiiConfig::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PiiKind {
+  Email
+  Phone
+  Ipv4
+  ApiKey
+  Jwt
+  PrivateKey
+}
+pub fn PiiKind::placeholder(Self) -> String
+pub fn PiiKind::tag(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PiiMatch {
+  kind : PiiKind
+  start : Int32
+  end : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RedactResult {
+  text : String
+  total_redactions : Int32
+  counts : Map[String, Int32]
+}
+
+// Type aliases
+
+// Traits

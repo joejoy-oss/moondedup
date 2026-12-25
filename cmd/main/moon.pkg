@@ -1,6 +1,7 @@
 import {
   "joejoy-oss/moondedup" @lib,
   "joejoy-oss/moondedup/minhash",
+  "joejoy-oss/moondedup/pii",
   "joejoy-oss/moondedup/quality",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/io",

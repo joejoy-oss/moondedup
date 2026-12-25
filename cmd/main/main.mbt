@@ -20,6 +20,9 @@ struct CliOptions {
   mut keep_policy : String
   mut quality_filter : Bool
   mut min_chars : Int32
+  mut redact_pii : Bool
+  mut paragraph_dedup : Bool
+  mut min_para_chars : Int32
 }
 
 ///|
@@ -45,6 +48,9 @@ fn CliOptions::default() -> CliOptions {
     keep_policy: "first",
     quality_filter: false,
     min_chars: 20,
+    redact_pii: false,
+    paragraph_dedup: false,
+    min_para_chars: 40,
   }
 }
 
@@ -75,6 +81,9 @@ fn print_usage() -> Unit {
     #|      --keep <POLICY>         first | longest | quality (default: first)
     #|      --quality-filter        Enable FineWeb/Gopher heuristic quality filtering
     #|      --min-chars <INT>       Minimum char count when quality-filter is on (default: 20)
+    #|      --redact-pii            Redact emails, phones, IPv4, API keys, JWTs, private keys
+    #|      --paragraph-dedup       Strip repeated boilerplate paragraphs across/within docs
+    #|      --min-para-chars <INT>  Min normalized chars for paragraph dedup (default: 40)
     #|      --clusters <PATH>       Write duplicate clusters JSONL audit file
     #|      --dropped <PATH>        Write dropped records with reasons to JSONL file
     #|      --report <PATH>         Write structured JSON summary report
@@ -219,6 +228,16 @@ fn parse_args(args : Array[String]) -> Result[CliOptions, String] {
       "--no-verify" => opts.verify_jaccard = false
       "--no-normalize" => opts.normalize = false
       "--quality-filter" => opts.quality_filter = true
+      "--redact-pii" => opts.redact_pii = true
+      "--paragraph-dedup" => opts.paragraph_dedup = true
+      "--min-para-chars" =>
+        match next_val(arg) {
+          Ok(v) =>
+            opts.min_para_chars = @string.parse_int(v) catch {
+              _ => return Err("invalid --min-para-chars int: " + v)
+            }
+          Err(e) => return Err(e)
+        }
       _ => return Err("unknown argument: " + arg)
     }
     idx += 1
@@ -317,6 +336,138 @@ async fn write_line_buffered(
 }
 
 ///|
+fn apply_text_transforms(
+  text : String,
+  opts : CliOptions,
+  pdedup : @lib.ParagraphDeduplicator?,
+  pii_counts : Map[String, Int32]?,
+) -> (String, Bool) {
+  let mut cur = text
+  let mut changed = false
+  if opts.redact_pii {
+    let r = @pii.redact_pii(cur)
+    if r.total_redactions > 0 {
+      cur = r.text
+      changed = true
+      match pii_counts {
+        Some(acc) =>
+          r.counts.each(fn(k, v) {
+            let prev = match acc.get(k) {
+              Some(p) => p
+              None => 0
+            }
+            acc[k] = prev + v
+          })
+        None => ()
+      }
+    }
+  }
+  match pdedup {
+    Some(pd) => {
+      let (cleaned, removed) = pd.process(cur)
+      if removed > 0 {
+        cur = cleaned
+        changed = true
+      }
+    }
+    None => ()
+  }
+  (cur, changed)
+}
+
+///|
+fn transform_output_line(
+  line : String,
+  opts : CliOptions,
+  pdedup : @lib.ParagraphDeduplicator?,
+) -> String {
+  if !opts.redact_pii && !opts.paragraph_dedup {
+    return line
+  }
+  match opts.format {
+    "text" => {
+      let (cleaned, _) = apply_text_transforms(line, opts, pdedup, None)
+      cleaned
+    }
+    "jsonl" => {
+      let parsed = @json.parse(line) catch { _ => return line }
+      match parsed {
+        Object(map) =>
+          match map.get(opts.field) {
+            Some(String(s)) => {
+              let (cleaned, changed) = apply_text_transforms(
+                s,
+                opts,
+                pdedup,
+                None,
+              )
+              if !changed {
+                line
+              } else {
+                let updated : Map[String, Json] = Map([])
+                map.each(fn(k, v) { updated[k] = v })
+                updated[opts.field] = Json::string(cleaned)
+                Json::object(updated).stringify()
+              }
+            }
+            _ => line
+          }
+        _ => line
+      }
+    }
+    "chatml" => {
+      let parsed = @json.parse(line) catch { _ => return line }
+      match parsed {
+        Object(map) =>
+          match map.get("messages") {
+            Some(Array(msgs)) => {
+              let new_msgs : Array[Json] = []
+              let mut any_changed = false
+              for m in msgs {
+                match m {
+                  Object(mm) =>
+                    match mm.get("content") {
+                      Some(String(c)) => {
+                        let (cleaned, changed) = apply_text_transforms(
+                          c,
+                          opts,
+                          pdedup,
+                          None,
+                        )
+                        if changed {
+                          any_changed = true
+                          let nm : Map[String, Json] = Map([])
+                          mm.each(fn(k, v) { nm[k] = v })
+                          nm["content"] = Json::string(cleaned)
+                          new_msgs.push(Json::object(nm))
+                        } else {
+                          new_msgs.push(m)
+                        }
+                      }
+                      _ => new_msgs.push(m)
+                    }
+                  _ => new_msgs.push(m)
+                }
+              }
+              if !any_changed {
+                line
+              } else {
+                let updated : Map[String, Json] = Map([])
+                map.each(fn(k, v) { updated[k] = v })
+                updated["messages"] = Json::array(new_msgs)
+                Json::object(updated).stringify()
+              }
+            }
+            _ => line
+          }
+        _ => line
+      }
+    }
+    _ => line
+  }
+}
+
+///|
 async fn run_dedup(opts : CliOptions) -> Unit {
   if opts.input_path.length() == 0 {
     println("Error: --input <PATH> is required")
@@ -331,6 +482,17 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   }
   let t0 = @env.now()
   let engine = @lib.StreamingEngine::new(config~)
+  let pdedup_cfg : @lib.ParagraphDedupConfig = {
+    min_paragraph_chars: opts.min_para_chars,
+    normalize: opts.normalize,
+    split_lines: false,
+  }
+  let pdedup1 : @lib.ParagraphDeduplicator? = if opts.paragraph_dedup {
+    Some(@lib.ParagraphDeduplicator::new(config=pdedup_cfg))
+  } else {
+    None
+  }
+  let pii_counts : Map[String, Int32] = Map([])
 
   // Pass 1: Streaming ingest (raw text is never stored in memory)
   let in_file = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
@@ -347,7 +509,15 @@ async fn run_dedup(opts : CliOptions) -> Unit {
         input_bytes += line.length().to_int64() + 1L
         line_count += 1
         match extract_line_text(line, opts.format, opts.field) {
-          Ok(text) => ignore(engine.ingest(text))
+          Ok(text) => {
+            let (cleaned, _) = apply_text_transforms(
+              text,
+              opts,
+              pdedup1,
+              Some(pii_counts),
+            )
+            ignore(engine.ingest(cleaned))
+          }
           Err(tag) => ignore(engine.ingest_rejected(tag))
         }
       }
@@ -362,6 +532,11 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   // Pass 2: Streaming write kept records (and optional dropped records)
   if opts.output_path.length() > 0 || opts.dropped_path.length() > 0 {
     let in2 = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
+    let pdedup2 : @lib.ParagraphDeduplicator? = if opts.paragraph_dedup {
+      Some(@lib.ParagraphDeduplicator::new(config=pdedup_cfg))
+    } else {
+      None
+    }
     let out_file : @fs.File? = if opts.output_path.length() > 0 {
       Some(
         @fs.open(
@@ -402,10 +577,12 @@ async fn run_dedup(opts : CliOptions) -> Unit {
           if line.length() == 0 {
             continue
           }
+          // Advance Pass-2 paragraph state identically to Pass 1 to keep outputs deterministic
+          let emitted_line = transform_output_line(line, opts, pdedup2)
           if doc_id < result.keep_mask.length() {
             if result.keep_mask[doc_id] {
               match out_writer {
-                Some(w) => write_line_buffered(w, line)
+                Some(w) => write_line_buffered(w, emitted_line)
                 None => ()
               }
             } else {
@@ -467,15 +644,30 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   let write_ms = (t3 - t2).to_double()
   let r = result.report
 
+  let pii_obj : Map[String, Json] = Map([])
+  let mut pii_total = 0
+  pii_counts.each(fn(k, v) {
+    pii_obj[k] = Json::number(v.to_double())
+    pii_total += v
+  })
+  let para_json = match pdedup1 {
+    Some(pd) => pd.stats().to_json()
+    None => Json::null()
+  }
+
   let full_report = Json::object({
     "mode": Json::string(opts.mode),
     "format": Json::string(opts.format),
     "keep_policy": Json::string(opts.keep_policy),
+    "redact_pii": Json::boolean(opts.redact_pii),
+    "paragraph_dedup": Json::boolean(opts.paragraph_dedup),
     "input_bytes": Json::number(input_bytes.to_double()),
     "elapsed_ms": Json::number(total_ms),
     "ingest_ms": Json::number(ingest_ms),
     "cluster_ms": Json::number(cluster_ms),
     "write_ms": Json::number(write_ms),
+    "pii_redactions": Json::object(pii_obj),
+    "paragraph_stats": para_json,
     "summary": r.to_json(),
   })
 
@@ -490,6 +682,18 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   println(
     "  clusters: \{r.cluster_count} (exact=\{r.exact_clusters}, near=\{r.near_clusters}, bands=\{r.bands}, rows=\{r.rows})",
   )
+  if opts.redact_pii {
+    println("  pii_redactions: \{pii_total}")
+  }
+  match pdedup1 {
+    Some(pd) => {
+      let st = pd.stats()
+      println(
+        "  paragraph_dedup: removed \{st.removed_paragraphs} / \{st.total_paragraphs} paragraphs across \{st.modified_docs} docs",
+      )
+    }
+    None => ()
+  }
   println(
     "  timing: total=\{total_ms}ms (ingest=\{ingest_ms}ms, cluster=\{cluster_ms}ms, write=\{write_ms}ms)",
   )
