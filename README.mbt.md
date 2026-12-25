@@ -1,10 +1,10 @@
 # moondedup
 
-High-performance **LLM corpus deduplication and quality filtering engine** written in pure MoonBit 1.0 (zero external dependencies).
+High-performance **LLM corpus deduplication, PII redaction, and quality filtering engine** written in pure MoonBit 1.0 (zero external dependencies).
 
 Provides both:
-1. A **target-neutral, Sans-IO core library** (`native`, `wasm`, `wasm-gc`, `js`) implementing Exact 128-bit hashing, Fixed-Memory Bloom Filter, Hybrid CJK/EN Shingling, MinHash + LSH + Union-Find clustering, 64-bit SimHash pigeonhole indexing, and FineWeb/Gopher heuristic quality filters + ChatML validation.
-2. A **1.1 MB standalone Native streaming CLI** (`cmd/main`) that processes JSONL, ChatML SFT datasets, and plain text in two streaming passes without loading raw corpora into RAM, outputting cleaned corpora, duplicate cluster audit trails, dropped-record logs, and structured JSON reports.
+1. A **target-neutral, Sans-IO core library** (`native`, `wasm`, `wasm-gc`, `js`) implementing Exact 128-bit hashing, Fixed-Memory Bloom Filter, zero-allocation Hybrid CJK/EN Shingling, division-free Mersenne-prime MinHash + LSH + Union-Find clustering, 64-bit SimHash pigeonhole indexing, cross-document paragraph dedup, linear-time PII/secret redaction, RFC 1952 streaming Gzip codec, and FineWeb/Gopher heuristic quality filters + ChatML validation.
+2. A **~1.1 MB standalone Native streaming CLI** (`cmd/main`) that transparently processes plain and `.jsonl.gz` (multi-member Gzip) corpora in two streaming passes without loading raw corpora into RAM.
 
 ---
 
@@ -12,13 +12,15 @@ Provides both:
 
 | Package | Targets | Responsibility |
 | :--- | :--- | :--- |
-| `joejoy-oss/moondedup/hash` | `native`, `wasm`, `wasm-gc`, `js` | SplitMix64 mixer, 64/128-bit string & slice hashing, branchless SWAR popcount, optimal-sizing `BloomFilter` |
-| `joejoy-oss/moondedup/shingle` | `native`, `wasm`, `wasm-gc`, `js` | Unicode/full-width text normalizer, **Hybrid CJK + EN tokenizer**, n-gram shingle hashing, exact Jaccard oracle |
-| `joejoy-oss/moondedup/minhash` | `native`, `wasm`, `wasm-gc`, `js` | Automatic `(bands, rows)` LSH S-curve solver, overflow-free 32-bit prime-field `MinHasher`, `LshIndex` with optional signature verification, `UnionFind` clustering |
+| `joejoy-oss/moondedup/hash` | `native`, `wasm`, `wasm-gc`, `js` | SplitMix64 mixer, 64/128-bit hashing, branchless SWAR popcount, optimal-sizing `BloomFilter` |
+| `joejoy-oss/moondedup/shingle` | `native`, `wasm`, `wasm-gc`, `js` | Unicode/full-width normalizer, **zero-alloc Hybrid CJK + EN shingler**, exact Jaccard oracle |
+| `joejoy-oss/moondedup/minhash` | `native`, `wasm`, `wasm-gc`, `js` | Optimal `(bands, rows)` LSH S-curve solver, Mersenne-prime ($2^{31}-1$) `MinHasher`, verified `LshIndex`, `UnionFind` |
 | `joejoy-oss/moondedup/simhash` | `native`, `wasm`, `wasm-gc`, `js` | 64-bit Charikar `simhash64` and zero-false-negative pigeonhole multi-band `SimHashIndex` |
 | `joejoy-oss/moondedup/quality` | `native`, `wasm`, `wasm-gc`, `js` | FineWeb/Gopher heuristic quality filter & composite scorer, ChatML schema validator |
-| `joejoy-oss/moondedup` | `native`, `wasm`, `wasm-gc`, `js` | High-level `StreamingEngine` & `dedup_texts` facade (`Exact`, `ExactBloom`, `MinHash`, `SimHash`, `Hybrid`) |
-| `joejoy-oss/moondedup/cmd/main` | `native` | Two-pass streaming CLI (`dedup`, `scurve`, `help`) with buffered I/O and JSON audit reports |
+| `joejoy-oss/moondedup/pii` | `native`, `wasm`, `wasm-gc`, `js` | Linear-time scanner & redactor for emails, phones, IPv4, API keys, JWTs, PEM private keys |
+| `joejoy-oss/moondedup/gzip` | `native`, `wasm`, `wasm-gc`, `js` | Pure-MoonBit RFC 1952 Gzip `compress` / `decompress` & Sans-IO multi-member `StreamDecoder` |
+| `joejoy-oss/moondedup` | `native`, `wasm`, `wasm-gc`, `js` | High-level `StreamingEngine`, `ParagraphDeduplicator`, and `dedup_texts` facade |
+| `joejoy-oss/moondedup/cmd/main` | `native` | Two-pass streaming plain + `.jsonl.gz` CLI (`dedup`, `scurve`, `help`) & JSON audit reports |
 
 ---
 
@@ -62,12 +64,12 @@ moon build --target native --release
 # Artifact: _build/native/release/build/cmd/main/main.exe (~1.1 MB)
 ```
 
-### 1. Deduplicate Bilingual JSONL Corpus with Quality Filter & Audit Outputs
+### 1. Deduplicate Bilingual JSONL / `.jsonl.gz` with PII Redaction, Paragraph Dedup & Quality Filter
 
 ```bash
 ./_build/native/release/build/cmd/main/main.exe dedup \
   --input examples/sample_corpus.jsonl \
-  --output /tmp/clean.jsonl \
+  --output /tmp/clean.jsonl.gz \
   --clusters /tmp/clusters.jsonl \
   --dropped /tmp/dropped.jsonl \
   --report /tmp/report.json \
@@ -75,7 +77,9 @@ moon build --target native --release
   --threshold 0.7 \
   --ngram 4 \
   --keep longest \
-  --quality-filter
+  --quality-filter \
+  --redact-pii \
+  --paragraph-dedup
 ```
 
 ### 2. Deduplicate & Validate ChatML SFT Dataset
@@ -100,6 +104,8 @@ moon build --target native --release
 
 ## Verification & Benchmarks
 
+See [BENCHMARKS.md](BENCHMARKS.md) for full methodology and optimization deltas.
+
 ### Multi-Target Static Checks & Oracle Tests
 
 ```bash
@@ -107,38 +113,22 @@ moon check --deny-warn --target all
 moon test --deny-warn --target native
 moon test --deny-warn --target wasm-gc
 moon test --deny-warn --target js
+moon bench --target native --release shingle
 moon bench --target native --release minhash
 ```
 
-Test coverage includes:
-- **Bloom Filter**: Zero false-negative check + empirical FPR verification.
-- **MinHash Oracle**: Signature Jaccard estimator verified against exact ground-truth Jaccard sets.
-- **LSH S-Curve Verification**: Empirical candidate hit rate checked against theoretical $P(s) = 1 - (1 - s^r)^b$.
-- **SimHash Pigeonhole Oracle**: Every query checked against brute-force Hamming distance for 0 false negatives.
-- **Differential Harness**: Bilingual corpus benchmark (`scripts/benchmark_vs_python.py`) comparing `moondedup` against a pure-Python MinHash-LSH baseline.
+### Measured Highlights (Release Native, Single Core)
 
-### Measured Performance
-
-#### Microbenchmarks (`moon bench --target native --release minhash`)
-
-| Benchmark | Mean ± σ | Range |
-| :--- | :--- | :--- |
-| 128-perm MinHash signature (100 shingles) | **22.01 µs ± 1.01 µs** (~45k sigs/s) | 20.65 µs … 23.08 µs |
-| LSH insert + verified Union-Find clustering (500 docs) | **560.60 µs ± 8.73 µs** | 550.37 µs … 574.96 µs |
-
-#### End-to-End Bilingual Corpus Benchmark (`scripts/benchmark_vs_python.py`)
-
-4,762 mixed English/Chinese JSONL documents (3,000 unique clusters, 3.30 MB), `threshold=0.7`, `num_perm=128`, `ngram=5`:
-
-| Engine | Wall Time | Throughput | Docs/s | Kept | False Drops | Missed Dups |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **moondedup (MoonBit Native, 1.1 MB bin)** | **363.3 ms** | **9.09 MB/s** | **13,109** | 3,044 | **0** | 44 |
-| Pure Python MinHash-LSH | 9,523.8 ms | 0.35 MB/s | 500 | 3,038 | 0 | 38 |
-
-> **26.22× end-to-end speedup** over the Python baseline with **0 false drops**.
-
-#### Engineering Finding Caught by Differential Testing
-Initial runs with equal LSH optimization weights (`fp_weight=0.5, fn_weight=0.5`, selecting `14×9` bands) produced 129 missed near-duplicates even though signature-level Jaccard verification (`verify_jaccard=true`) already eliminates false positives. Switching verified mode to recall-favored weights (`fp_weight=0.2, fn_weight=0.8`, selecting `18×7` bands) cut missed duplicates by **66% (`129 → 44`)** while maintaining **0 false drops** and identical runtime (`363 ms`).
+* **Microbenchmarks (`moon bench`)**:
+  * Zero-alloc bilingual shingling: **2.73 µs** (2.75× faster than allocating tokenizer)
+  * 128-perm MinHash signature (100 shingles): **19.13 µs** (~52k signatures/sec)
+* **50 MB Bilingual Scale & Peak RSS (`scripts/scale_benchmark.py`, 65,778 docs)**:
+  * `bloom`: **2.03 s** (**24.59 MB/s**, **32,346 docs/s**, **12.9 MB Peak RSS**)
+  * `exact`: **2.06 s** (**24.32 MB/s**, **31,993 docs/s**, **15.4 MB Peak RSS**)
+  * `simhash`: **4.78 s** (**10.45 MB/s**, **13,748 docs/s**, **29.3 MB Peak RSS**)
+  * `hybrid (.jsonl.gz → .jsonl.gz)`: **4.28 s** (**11.69 MB/s**, **15,378 docs/s**, **119.2 MB Peak RSS**)
+* **Differential Comparison vs Pure-Python MinHash-LSH (`scripts/benchmark_vs_python.py`, 4,762 docs)**:
+  * `moondedup`: **308.5 ms** (**10.70 MB/s**, **15,434 docs/s**, **0 false drops**) vs Python **11,438.5 ms** → **37.07× speedup**.
 
 ---
 

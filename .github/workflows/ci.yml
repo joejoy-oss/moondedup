@@ -27,12 +27,22 @@ jobs:
           moon test --deny-warn --target wasm-gc
           moon test --deny-warn --target js
 
-      - name: Build Native release CLI & run E2E smoke test
+      - name: Run microbenchmarks (release native)
+        run: |
+          moon bench --target native --release shingle
+          moon bench --target native --release minhash
+
+      - name: Build Native release CLI & run plain + .jsonl.gz E2E tests
         run: |
           moon build --target native --release
           BIN=./_build/native/release/build/cmd/main/main.exe
           "$BIN" scurve --threshold 0.8 --num-perm 128
           "$BIN" dedup -i examples/sample_corpus.jsonl -o /tmp/clean.jsonl \
             --clusters /tmp/clusters.jsonl --report /tmp/report.json \
+            --quality-filter --redact-pii --paragraph-dedup \
+            --threshold 0.7 --ngram 4 --keep longest
+          gzip -c examples/sample_corpus.jsonl > /tmp/sample.jsonl.gz
+          "$BIN" dedup -i /tmp/sample.jsonl.gz -o /tmp/clean.jsonl.gz \
             --quality-filter --threshold 0.7 --ngram 4 --keep longest
+          gzip -dc /tmp/clean.jsonl.gz | wc -l
           cat /tmp/report.json

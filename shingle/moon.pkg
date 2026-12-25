@@ -2,3 +2,7 @@ import {
   "joejoy-oss/moondedup/hash",
   "moonbitlang/core/hashset",
 }
+
+import {
+  "moonbitlang/core/bench",
+} for "test"

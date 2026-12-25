@@ -14,6 +14,8 @@ pub fn normalize_text(String, config? : NormalizeConfig) -> String
 
 pub fn shingle_hashes(String, ngram? : Int32, normalize? : Bool) -> Array[UInt64]
 
+pub fn tokenize_hashes_hybrid(String, normalize? : Bool) -> Array[UInt64]
+
 pub fn tokenize_hybrid(String, normalize? : Bool) -> Array[String]
 
 // Errors

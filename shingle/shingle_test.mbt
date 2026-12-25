@@ -42,3 +42,15 @@ test "short text shorter than ngram still yields one shingle" {
   let s = @shingle.shingle_hashes("tiny text", ngram=5)
   assert_eq(s.length(), 1)
 }
+
+///|
+test "zero-alloc tokenize_hashes_hybrid matches tokenize_hybrid + hash64_string bit-for-bit" {
+  let sample = "MoonBit 1.0 语料去重 engine: café_2026 ＭｏｏｎＢｉｔ 测试!"
+  let fast_hashes = @shingle.tokenize_hashes_hybrid(sample, normalize=true)
+  let tokens = @shingle.tokenize_hybrid(sample, normalize=true)
+  assert_eq(fast_hashes.length(), tokens.length())
+  for i in 0..<tokens.length() {
+    let ref_h = @hash.hash64_string(tokens[i], seed=0x517cc1b727220a95UL)
+    assert_eq(fast_hashes[i], ref_h)
+  }
+}

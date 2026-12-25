@@ -1,9 +1,21 @@
 ///|
-/// Largest prime strictly smaller than 2^32.
-/// Because `(P - 1) * (P - 1) + (P - 1) < 2^64 - 1`, universal hashing
-/// `(a * (x % P) + b) % P` is 100% overflow-free in `UInt64` and produces
-/// exact unbiased 32-bit `UInt` signature values (4 bytes per permutation).
-const PRIME32 : UInt64 = 4294967291UL
+/// Mersenne prime `P = 2^31 - 1 = 2147483647`.
+/// Enables division-free exact modular reduction via fast bitwise shift+add
+/// while guaranteeing `(a * x + b) < 2^62` (zero overflow in `UInt64`, exact 2-universal
+/// hashing, 4-byte `UInt` signature storage).
+const MERSENNE31 : UInt64 = 0x7FFFFFFFUL
+
+///|
+/// Exact division-free modular reduction `v mod (2^31 - 1)` for any 64-bit unsigned integer `v`.
+pub fn mod_mersenne31(v : UInt64) -> UInt64 {
+  let s = (v & MERSENNE31) + ((v >> 31) & MERSENNE31) + (v >> 62)
+  let r = (s & MERSENNE31) + (s >> 31)
+  if r >= MERSENNE31 {
+    r - MERSENNE31
+  } else {
+    r
+  }
+}
 
 ///|
 /// Configuration parameters for MinHash + LSH banding.
@@ -158,11 +170,11 @@ pub fn MinHasher::new(
   let mut state = @hash.splitmix64(seed)
   for i in 0..<n {
     state = @hash.splitmix64(state)
-    // `a` must be in [1, PRIME32 - 1]
-    coeff_a[i] = 1UL + state % (PRIME32 - 1UL)
+    // `a` must be in [1, MERSENNE31 - 1]
+    coeff_a[i] = 1UL + state % (MERSENNE31 - 1UL)
     state = @hash.splitmix64(state)
-    // `b` is in [0, PRIME32 - 1]
-    coeff_b[i] = state % PRIME32
+    // `b` is in [0, MERSENNE31 - 1]
+    coeff_b[i] = mod_mersenne31(state)
   }
   { params, coeff_a, coeff_b, }
 }
@@ -179,12 +191,23 @@ pub fn MinHasher::signature(
   if shingle_hashes.length() == 0 {
     return { values: mins, }
   }
+  let ca = self.coeff_a
+  let cb = self.coeff_b
+  // Hoist length invariant once so the tight inner loop avoids 3x bounds checks per perm.
+  guard ca.length() == n && cb.length() == n && mins.length() == n else {
+    abort("MinHasher coefficient length mismatch")
+  }
   for raw_h in shingle_hashes {
-    let x = raw_h % PRIME32
+    let s = (raw_h & MERSENNE31) + ((raw_h >> 31) & MERSENNE31) + (raw_h >> 62)
+    let r0 = (s & MERSENNE31) + (s >> 31)
+    let x = if r0 >= MERSENNE31 { r0 - MERSENNE31 } else { r0 }
     for i in 0..<n {
-      let perm_h = ((self.coeff_a[i] * x + self.coeff_b[i]) % PRIME32).to_uint()
-      if perm_h < mins[i] {
-        mins[i] = perm_h
+      let v = ca.unsafe_get(i) * x + cb.unsafe_get(i)
+      let r1 = (v & MERSENNE31) + (v >> 31)
+      let r2 = (r1 & MERSENNE31) + (r1 >> 31)
+      let perm_h = (if r2 >= MERSENNE31 { r2 - MERSENNE31 } else { r2 }).to_uint()
+      if perm_h < mins.unsafe_get(i) {
+        mins.unsafe_set(i, perm_h)
       }
     }
   }

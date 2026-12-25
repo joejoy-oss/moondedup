@@ -89,3 +89,29 @@ test "UnionFind transitive clustering and LshIndex build_clusters" {
   assert_eq(clusters[0], [0, 2, 4])
   assert_eq(clusters[1], [1, 5])
 }
+
+///|
+test "mod_mersenne31 matches hardware UInt64 % (2^31 - 1) across edge and random values" {
+  let p = 0x7FFFFFFFUL
+  let cases : Array[UInt64] = [
+    0UL,
+    1UL,
+    p - 1UL,
+    p,
+    p + 1UL,
+    2UL * p,
+    2UL * p + 1UL,
+    (p - 1UL) * (p - 1UL) + (p - 1UL),
+    0xFFFFFFFFFFFFFFFFUL,
+    0xFFFFFFFFFFFFFFFEUL,
+    0x8000000000000000UL,
+  ]
+  for v in cases {
+    assert_eq(@minhash.mod_mersenne31(v), v % p)
+  }
+  let mut state = 123456789UL
+  for _ in 0..<500 {
+    state = @hash.splitmix64(state)
+    assert_eq(@minhash.mod_mersenne31(state), state % p)
+  }
+}

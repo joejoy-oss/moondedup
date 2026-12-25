@@ -155,6 +155,49 @@ pub fn tokenize_hybrid(s : String, normalize~ : Bool = true) -> Array[String] {
 }
 
 ///|
+/// Zero-allocation hybrid CJK + Latin tokenizer that hashes every token inline
+/// into `Array[UInt64]` without allocating intermediate `String` or `StringBuilder` objects.
+/// Produces bit-for-bit identical hashes to `@hash.hash64_string(tok, seed=0x517cc1b727220a95UL)`.
+pub fn tokenize_hashes_hybrid(
+  s : String,
+  normalize~ : Bool = true,
+) -> Array[UInt64] {
+  let tok_seed_init = 0xcbf29ce484222325UL ^
+    @hash.splitmix64(0x517cc1b727220a95UL)
+  let prime = 0x100000001b3UL
+  let out : Array[UInt64] = []
+  let mut cur_h = tok_seed_init
+  let mut cur_u16_len = 0
+  let flush = fn() {
+    if cur_u16_len > 0 {
+      out.push(@hash.splitmix64(cur_h ^ cur_u16_len.to_uint64()))
+      cur_h = tok_seed_init
+      cur_u16_len = 0
+    }
+  }
+  for raw_c in s {
+    let c = if normalize { to_lower_basic(raw_c) } else { raw_c }
+    let cp = c.to_int()
+    if is_cjk(c) {
+      flush()
+      let u16 = if cp > 0xFFFF { 2UL } else { 1UL }
+      let ch = (tok_seed_init ^ cp.to_uint64()) * prime
+      out.push(@hash.splitmix64(ch ^ u16))
+    } else if is_ascii_alpha(c) || is_ascii_digit(c) || c == '_' {
+      cur_h = (cur_h ^ cp.to_uint64()) * prime
+      cur_u16_len += 1
+    } else if !is_whitespace_char(c) && cp >= 0x00C0 && cp < 0x2000 {
+      cur_h = (cur_h ^ cp.to_uint64()) * prime
+      cur_u16_len += 1
+    } else {
+      flush()
+    }
+  }
+  flush()
+  out
+}
+
+///|
 /// Extract deduplicated 64-bit hashes of token n-grams (shingles) from text.
 /// If a document has fewer tokens than `ngram`, hashes the entire token sequence
 /// as a single shingle so short documents still receive a valid fingerprint.
@@ -164,17 +207,11 @@ pub fn shingle_hashes(
   normalize~ : Bool = true,
 ) -> Array[UInt64] {
   let n = if ngram < 1 { 1 } else { ngram }
-  let tokens = tokenize_hybrid(text, normalize~)
-  let total = tokens.length()
+  let tok_hashes = tokenize_hashes_hybrid(text, normalize~)
+  let total = tok_hashes.length()
   if total == 0 {
     return []
   }
-  let tok_hashes : Array[UInt64] = Array::make(total, 0UL)
-  for i in 0..<total {
-    tok_hashes[i] = @hash.hash64_string(tokens[i], seed=0x517cc1b727220a95UL)
-  }
-  let seen : @hashset.HashSet[UInt64] = @hashset.HashSet([])
-  let out : Array[UInt64] = []
   if total <= n {
     let h = @hash.hash64_u64_array_slice(
       tok_hashes,
@@ -182,10 +219,11 @@ pub fn shingle_hashes(
       total,
       seed=0x9e3779b97f4a7c15UL,
     )
-    out.push(h)
-    return out
+    return [h]
   }
   let count = total - n + 1
+  let seen : @hashset.HashSet[UInt64] = @hashset.HashSet([], capacity=count)
+  let out : Array[UInt64] = Array(capacity=count)
   for i in 0..<count {
     let h = @hash.hash64_u64_array_slice(
       tok_hashes,
