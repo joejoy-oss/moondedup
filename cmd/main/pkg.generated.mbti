@@ -8,6 +8,8 @@ package "joejoy-oss/moondedup/cmd/main"
 // Types and methods
 type CliOptions
 
+type LineSink
+
 // Type aliases
 
 // Traits

@@ -1,0 +1,47 @@
+// Generated file, DON'T EDIT IT
+package "joejoy-oss/moondedup/gzip"
+
+import {
+  "moonbitlang/core/compress/flate",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/hash/crc32",
+}
+
+// Values
+pub fn compress(BytesView) -> Bytes
+
+pub fn decompress(BytesView) -> Bytes raise GzipError
+
+pub fn is_gzip_magic(BytesView) -> Bool
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror GzipError {
+  InvalidHeader(String)
+  UnsupportedMethod(Byte)
+  Truncated(String)
+  InflateFailed(String)
+  CrcMismatch(expected~ : UInt32, actual~ : UInt32)
+  SizeMismatch(expected~ : UInt32, actual~ : UInt32)
+}
+
+// Types and methods
+pub struct StreamDecoder {
+  mut state : StreamState
+  mut pending : Bytes
+  mut pending_off : Int32
+  decoder : @flate.IncrementalDecoder
+  mut crc : @crc32.Crc32
+  mut member_size : UInt32
+  mut member_count : Int32
+  out_buf : FixedArray[Byte]
+}
+pub fn StreamDecoder::feed(Self, BytesView, (BytesView) -> Unit) -> Unit raise GzipError
+pub fn StreamDecoder::finish(Self) -> Int32 raise GzipError
+pub fn StreamDecoder::new(buffer_size? : Int32) -> Self
+
+type StreamState
+
+// Type aliases
+
+// Traits

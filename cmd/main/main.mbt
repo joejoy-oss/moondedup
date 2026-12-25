@@ -328,14 +328,6 @@ fn run_scurve(opts : CliOptions) -> Unit {
 }
 
 ///|
-async fn write_line_buffered(
-  writer : @io.BufferedWriter[@fs.File],
-  line : String,
-) -> Unit {
-  writer.write(@utf8.encode(line + "\n"))
-}
-
-///|
 fn apply_text_transforms(
   text : String,
   opts : CliOptions,
@@ -494,147 +486,91 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   }
   let pii_counts : Map[String, Int32] = Map([])
 
-  // Pass 1: Streaming ingest (raw text is never stored in memory)
-  let in_file = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
+  // Pass 1: Streaming ingest (plain or .gz; raw text is never stored in memory)
   let mut line_count = 0
   let mut input_bytes = 0L
-  for ;; {
-    match in_file.text.read_line() {
-      None => break
-      Some(raw_line) => {
-        let line = raw_line.trim_end(chars="\r\n").to_owned()
-        if line.length() == 0 {
-          continue
-        }
-        input_bytes += line.length().to_int64() + 1L
-        line_count += 1
-        match extract_line_text(line, opts.format, opts.field) {
-          Ok(text) => {
-            let (cleaned, _) = apply_text_transforms(
-              text,
-              opts,
-              pdedup1,
-              Some(pii_counts),
-            )
-            ignore(engine.ingest(cleaned))
-          }
-          Err(tag) => ignore(engine.ingest_rejected(tag))
-        }
+  for_each_input_line(opts.input_path, fn(line) {
+    input_bytes += line.length().to_int64() + 1L
+    line_count += 1
+    match extract_line_text(line, opts.format, opts.field) {
+      Ok(text) => {
+        let (cleaned, _) = apply_text_transforms(
+          text,
+          opts,
+          pdedup1,
+          Some(pii_counts),
+        )
+        ignore(engine.ingest(cleaned))
       }
+      Err(tag) => ignore(engine.ingest_rejected(tag))
     }
-  }
-  in_file.close()
+  })
 
   let t1 = @env.now()
   let result = engine.finalize()
   let t2 = @env.now()
 
-  // Pass 2: Streaming write kept records (and optional dropped records)
+  // Pass 2: Streaming write kept records (plain or .gz) and optional dropped records
   if opts.output_path.length() > 0 || opts.dropped_path.length() > 0 {
-    let in2 = @fs.open(opts.input_path, mode=@fs.Mode::ReadOnly)
     let pdedup2 : @lib.ParagraphDeduplicator? = if opts.paragraph_dedup {
       Some(@lib.ParagraphDeduplicator::new(config=pdedup_cfg))
     } else {
       None
     }
-    let out_file : @fs.File? = if opts.output_path.length() > 0 {
-      Some(
-        @fs.open(
-          opts.output_path,
-          mode=@fs.Mode::WriteOnly,
-          create_mode=@fs.CreateMode::CreateOrTruncate,
-        ),
-      )
+    let out_sink : LineSink? = if opts.output_path.length() > 0 {
+      Some(LineSink::open(opts.output_path))
     } else {
       None
     }
-    let out_writer : @io.BufferedWriter[@fs.File]? = match out_file {
-      Some(f) => Some(@io.BufferedWriter(f, size=65536))
-      None => None
-    }
-    let drop_file : @fs.File? = if opts.dropped_path.length() > 0 {
-      Some(
-        @fs.open(
-          opts.dropped_path,
-          mode=@fs.Mode::WriteOnly,
-          create_mode=@fs.CreateMode::CreateOrTruncate,
-        ),
-      )
+    let drop_sink : LineSink? = if opts.dropped_path.length() > 0 {
+      Some(LineSink::open(opts.dropped_path))
     } else {
       None
-    }
-    let drop_writer : @io.BufferedWriter[@fs.File]? = match drop_file {
-      Some(f) => Some(@io.BufferedWriter(f, size=65536))
-      None => None
     }
 
     let mut doc_id = 0
-    for ;; {
-      match in2.text.read_line() {
-        None => break
-        Some(raw_line) => {
-          let line = raw_line.trim_end(chars="\r\n").to_owned()
-          if line.length() == 0 {
-            continue
+    for_each_input_line(opts.input_path, async fn(line) {
+      // Advance Pass-2 paragraph state identically to Pass 1 to keep outputs deterministic
+      let emitted_line = transform_output_line(line, opts, pdedup2)
+      if doc_id < result.keep_mask.length() {
+        if result.keep_mask[doc_id] {
+          match out_sink {
+            Some(s) => s.write_line(emitted_line)
+            None => ()
           }
-          // Advance Pass-2 paragraph state identically to Pass 1 to keep outputs deterministic
-          let emitted_line = transform_output_line(line, opts, pdedup2)
-          if doc_id < result.keep_mask.length() {
-            if result.keep_mask[doc_id] {
-              match out_writer {
-                Some(w) => write_line_buffered(w, emitted_line)
-                None => ()
-              }
-            } else {
-              match drop_writer {
-                Some(w) => {
-                  let entry = Json::object({
-                    "doc_id": Json::number(doc_id.to_double()),
-                    "reason": Json::string(result.drop_reasons[doc_id]),
-                    "raw": Json::string(line),
-                  })
-                  write_line_buffered(w, entry.stringify())
-                }
-                None => ()
-              }
+        } else {
+          match drop_sink {
+            Some(s) => {
+              let entry = Json::object({
+                "doc_id": Json::number(doc_id.to_double()),
+                "reason": Json::string(result.drop_reasons[doc_id]),
+                "raw": Json::string(line),
+              })
+              s.write_line(entry.stringify())
             }
+            None => ()
           }
-          doc_id += 1
         }
       }
-    }
-    in2.close()
-    match out_writer {
-      Some(w) => w.flush()
+      doc_id += 1
+    })
+    match out_sink {
+      Some(s) => s.close()
       None => ()
     }
-    match out_file {
-      Some(f) => f.close()
-      None => ()
-    }
-    match drop_writer {
-      Some(w) => w.flush()
-      None => ()
-    }
-    match drop_file {
-      Some(f) => f.close()
+    match drop_sink {
+      Some(s) => s.close()
       None => ()
     }
   }
 
-  // Optional duplicate clusters JSONL export
+  // Optional duplicate clusters JSONL export (plain or .gz)
   if opts.clusters_path.length() > 0 {
-    let cf = @fs.open(
-      opts.clusters_path,
-      mode=@fs.Mode::WriteOnly,
-      create_mode=@fs.CreateMode::CreateOrTruncate,
-    )
-    let cw = @io.BufferedWriter(cf, size=65536)
+    let cs = LineSink::open(opts.clusters_path)
     for c in result.clusters {
-      write_line_buffered(cw, c.to_json().stringify())
+      cs.write_line(c.to_json().stringify())
     }
-    cw.flush()
-    cf.close()
+    cs.close()
   }
 
   let t3 = @env.now()

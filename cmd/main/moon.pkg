@@ -1,5 +1,6 @@
 import {
   "joejoy-oss/moondedup" @lib,
+  "joejoy-oss/moondedup/gzip",
   "joejoy-oss/moondedup/minhash",
   "joejoy-oss/moondedup/pii",
   "joejoy-oss/moondedup/quality",
