@@ -84,6 +84,33 @@ pub(all) enum KeepPolicy {
   HighestQuality
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct ParagraphDedupConfig {
+  min_paragraph_chars : Int32
+  normalize : Bool
+  split_lines : Bool
+}
+pub fn ParagraphDedupConfig::default() -> Self
+
+pub struct ParagraphDeduplicator {
+  config : ParagraphDedupConfig
+  seen : @hashmap.HashMap[(UInt64, UInt64), Bool]
+  mut total_paragraphs : Int32
+  mut removed_paragraphs : Int32
+  mut modified_docs : Int32
+}
+pub fn ParagraphDeduplicator::new(config? : ParagraphDedupConfig) -> Self
+pub fn ParagraphDeduplicator::process(Self, String) -> (String, Int32)
+pub fn ParagraphDeduplicator::stats(Self) -> ParagraphStats
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ParagraphStats {
+  total_paragraphs : Int32
+  removed_paragraphs : Int32
+  modified_docs : Int32
+}
+pub fn ParagraphStats::to_json(Self) -> @json.Json
+
 pub struct StreamingEngine {
   config : DedupConfig
   params : @minhash.MinHashParams
