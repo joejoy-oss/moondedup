@@ -2,6 +2,7 @@
 struct CliOptions {
   mut subcommand : String
   mut input_path : String
+  mut input_dir : String
   mut output_path : String
   mut clusters_path : String
   mut dropped_path : String
@@ -31,6 +32,7 @@ fn CliOptions::default() -> CliOptions {
   {
     subcommand: "help",
     input_path: "",
+    input_dir: "",
     output_path: "",
     clusters_path: "",
     dropped_path: "",
@@ -62,12 +64,13 @@ fn print_usage() -> Unit {
     #|moondedup — High-performance LLM corpus deduplication & quality filtering CLI (MoonBit)
     #|
     #|USAGE:
-    #|  moondedup dedup --input <IN> [--output <OUT>] [OPTIONS]
+    #|  moondedup dedup (--input <IN> | --input-dir <DIR>) [--output <OUT>] [OPTIONS]
     #|  moondedup scurve [--threshold 0.8] [--num-perm 128]
     #|  moondedup help
     #|
     #|DEDUP OPTIONS:
     #|  -i, --input <PATH>          Input file path (JSONL, ChatML JSONL, or plain text; supports .gz)
+    #|      --input-dir <DIR>       Directory of .jsonl / .jsonl.gz shards for cross-shard dedup (mutually exclusive with --input)
     #|  -o, --output <PATH>         Output file path for kept records (supports .gz)
     #|      --decontaminate <PATH>  Reference/eval file (.jsonl or .jsonl.gz) to remove overlapping train docs
     #|      --format <FMT>          jsonl | chatml | text  (default: jsonl)
@@ -130,6 +133,11 @@ fn parse_args(args : Array[String]) -> Result[CliOptions, String] {
       "-i" | "--input" =>
         match next_val(arg) {
           Ok(v) => opts.input_path = v
+          Err(e) => return Err(e)
+        }
+      "--input-dir" =>
+        match next_val(arg) {
+          Ok(v) => opts.input_dir = v
           Err(e) => return Err(e)
         }
       "-o" | "--output" =>
@@ -469,9 +477,13 @@ fn transform_output_line(
 
 ///|
 async fn run_dedup(opts : CliOptions) -> Unit {
-  if opts.input_path.length() == 0 {
-    println("Error: --input <PATH> is required")
-    @env.exit(1)
+  let shard_paths = match
+    resolve_input_shards(opts.input_path, opts.input_dir) {
+    Ok(paths) => paths
+    Err(msg) => {
+      println("Error: " + msg)
+      @env.exit(1)
+    }
   }
   let config = match build_config(opts) {
     Ok(c) => c
@@ -516,25 +528,27 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   }
   let pii_counts : Map[String, Int32] = Map([])
 
-  // Pass 1: Streaming ingest (plain or .gz; raw text is never stored in memory)
+  // Pass 1: Streaming ingest across all sorted shards (plain or .gz; raw text never retained)
   let mut line_count = 0
   let mut input_bytes = 0L
-  for_each_input_line(opts.input_path, fn(line) {
-    input_bytes += line.length().to_int64() + 1L
-    line_count += 1
-    match extract_line_text(line, opts.format, opts.field) {
-      Ok(text) => {
-        let (cleaned, _) = apply_text_transforms(
-          text,
-          opts,
-          pdedup1,
-          Some(pii_counts),
-        )
-        ignore(engine.ingest(cleaned))
+  for shard_path in shard_paths {
+    for_each_input_line(shard_path, fn(line) {
+      input_bytes += line.length().to_int64() + 1L
+      line_count += 1
+      match extract_line_text(line, opts.format, opts.field) {
+        Ok(text) => {
+          let (cleaned, _) = apply_text_transforms(
+            text,
+            opts,
+            pdedup1,
+            Some(pii_counts),
+          )
+          ignore(engine.ingest(cleaned))
+        }
+        Err(tag) => ignore(engine.ingest_rejected(tag))
       }
-      Err(tag) => ignore(engine.ingest_rejected(tag))
-    }
-  })
+    })
+  }
 
   let t1 = @env.now()
   let result = engine.finalize()
@@ -559,31 +573,33 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     }
 
     let mut doc_id = 0
-    for_each_input_line(opts.input_path, async fn(line) {
-      // Advance Pass-2 paragraph state identically to Pass 1 to keep outputs deterministic
-      let emitted_line = transform_output_line(line, opts, pdedup2)
-      if doc_id < result.keep_mask.length() {
-        if result.keep_mask[doc_id] {
-          match out_sink {
-            Some(s) => s.write_line(emitted_line)
-            None => ()
-          }
-        } else {
-          match drop_sink {
-            Some(s) => {
-              let entry = Json::object({
-                "doc_id": Json::number(doc_id.to_double()),
-                "reason": Json::string(result.drop_reasons[doc_id]),
-                "raw": Json::string(line),
-              })
-              s.write_line(entry.stringify())
+    for shard_path in shard_paths {
+      for_each_input_line(shard_path, async fn(line) {
+        // Advance Pass-2 paragraph state identically to Pass 1 to keep outputs deterministic
+        let emitted_line = transform_output_line(line, opts, pdedup2)
+        if doc_id < result.keep_mask.length() {
+          if result.keep_mask[doc_id] {
+            match out_sink {
+              Some(s) => s.write_line(emitted_line)
+              None => ()
             }
-            None => ()
+          } else {
+            match drop_sink {
+              Some(s) => {
+                let entry = Json::object({
+                  "doc_id": Json::number(doc_id.to_double()),
+                  "reason": Json::string(result.drop_reasons[doc_id]),
+                  "raw": Json::string(line),
+                })
+                s.write_line(entry.stringify())
+              }
+              None => ()
+            }
           }
         }
-      }
-      doc_id += 1
-    })
+        doc_id += 1
+      })
+    }
     match out_sink {
       Some(s) => s.close()
       None => ()
@@ -625,6 +641,10 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     Some(d) => d.ref_count()
     None => 0
   }
+  let shards_json : Array[Json] = []
+  for p in shard_paths {
+    shards_json.push(Json::string(p))
+  }
 
   let full_report = Json::object({
     "mode": Json::string(opts.mode),
@@ -632,6 +652,8 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     "keep_policy": Json::string(opts.keep_policy),
     "redact_pii": Json::boolean(opts.redact_pii),
     "paragraph_dedup": Json::boolean(opts.paragraph_dedup),
+    "shards_processed": Json::number(shard_paths.length().to_double()),
+    "shards": Json::array(shards_json),
     "decontaminate_ref_docs": Json::number(decontam_refs.to_double()),
     "input_bytes": Json::number(input_bytes.to_double()),
     "elapsed_ms": Json::number(total_ms),
@@ -647,7 +669,9 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     @fs.write_text(opts.report_path, full_report.stringify(indent=2) + "\n")
   }
 
-  println("moondedup completed (\{opts.mode}, \{line_count} docs)")
+  println(
+    "moondedup completed (\{opts.mode}, \{shard_paths.length()} shard(s), \{line_count} docs)",
+  )
   println(
     "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, decontaminated=\{r.dropped_decontaminated}, quality=\{r.dropped_quality})",
   )

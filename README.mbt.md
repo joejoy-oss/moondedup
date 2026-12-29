@@ -109,7 +109,23 @@ Stream a held-out evaluation reference set (`.jsonl` or `.jsonl.gz`, using the s
   --ngram 4
 ```
 
-### 4. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
+### 4. Multi-Shard Directory Cross-File Deduplication (`--input-dir`)
+
+Scan all `.jsonl` and `.jsonl.gz` shards inside a directory in deterministic sorted order and deduplicate globally across shards (`--keep` policy applies across all shards). Mutually exclusive with `--input`; fails with a clear error on empty directories or directories with no matching `.jsonl` / `.jsonl.gz` files. The JSON report includes `shards_processed` and the sorted `shards` list:
+
+```bash
+./_build/native/release/build/cmd/main/main.exe dedup \
+  --input-dir /path/to/corpus_shards \
+  --output /tmp/merged_clean.jsonl.gz \
+  --clusters /tmp/clusters.jsonl \
+  --dropped /tmp/dropped.jsonl \
+  --report /tmp/report.json \
+  --mode hybrid \
+  --threshold 0.8 \
+  --keep longest
+```
+
+### 5. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
 
 ```bash
 ./_build/native/release/build/cmd/main/main.exe scurve --threshold 0.8 --num-perm 128

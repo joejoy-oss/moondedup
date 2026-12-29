@@ -12,7 +12,13 @@ import {
 }
 
 // Values
+pub fn dedup_shards(Array[Array[String]], config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> (DedupResult, Array[Int32])
+
 pub fn dedup_texts(Array[String], config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> DedupResult
+
+pub fn is_supported_shard_filename(String) -> Bool
+
+pub fn select_sorted_shards(Array[String]) -> Array[String]
 
 // Errors
 

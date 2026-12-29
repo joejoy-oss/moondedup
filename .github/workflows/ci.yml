@@ -50,3 +50,13 @@ jobs:
             --quality-filter --threshold 0.7 --ngram 4 --keep longest
           gzip -dc /tmp/clean.jsonl.gz | wc -l
           cat /tmp/decontam_report.json
+          mkdir -p /tmp/shards_ci /tmp/empty_ci /tmp/nomatch_ci
+          head -n 3 examples/sample_corpus.jsonl > /tmp/shards_ci/shard_01.jsonl
+          tail -n +4 examples/sample_corpus.jsonl | gzip -c > /tmp/shards_ci/shard_02.jsonl.gz
+          "$BIN" dedup --input-dir /tmp/shards_ci -o /tmp/shards_out.jsonl \
+            --report /tmp/shards_report.json --threshold 0.7 --ngram 4 --keep longest
+          cat /tmp/shards_report.json
+          ! "$BIN" dedup -i examples/sample_corpus.jsonl --input-dir /tmp/shards_ci
+          ! "$BIN" dedup --input-dir /tmp/empty_ci
+          touch /tmp/nomatch_ci/notes.txt
+          ! "$BIN" dedup --input-dir /tmp/nomatch_ci

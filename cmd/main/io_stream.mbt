@@ -138,3 +138,77 @@ async fn LineSink::close(self : LineSink) -> Unit {
   self.writer.flush()
   self.file.close()
 }
+
+///|
+fn trim_trailing_slashes(path : String) -> String {
+  let mut end = path.length()
+  while end > 1 && path.code_unit_at(end - 1) == 0x2F {
+    end -= 1
+  }
+  if end == path.length() {
+    path
+  } else {
+    path.unsafe_substring(start=0, end~)
+  }
+}
+
+///|
+/// Resolve input shard paths from `--input` or `--input-dir`.
+/// Enforces mutual exclusion, validates directory existence/kind, sorts matching
+/// `.jsonl` and `.jsonl.gz` files deterministically, and returns clear errors
+/// on empty directories or directories with no matching shards.
+async fn resolve_input_shards(
+  input_path : String,
+  input_dir : String,
+) -> Result[Array[String], String] {
+  let has_file = input_path.length() > 0
+  let has_dir = input_dir.length() > 0
+  if has_file && has_dir {
+    return Err(
+      "--input and --input-dir are mutually exclusive; specify only one",
+    )
+  }
+  if !has_file && !has_dir {
+    return Err("either --input <PATH> or --input-dir <DIR> is required")
+  }
+  if has_file {
+    return Ok([input_path])
+  }
+  let dir = trim_trailing_slashes(input_dir)
+  if !@fs.exists(dir) {
+    return Err("input directory does not exist: " + input_dir)
+  }
+  let kind = @fs.kind(dir) catch {
+    _ => return Err("failed to inspect --input-dir path: " + input_dir)
+  }
+  match kind {
+    @fs.FileKind::Directory => ()
+    _ => return Err("--input-dir path is not a directory: " + input_dir)
+  }
+  let entries = @fs.readdir(
+    dir,
+    include_hidden=false,
+    include_special=false,
+    sort=true,
+  ) catch {
+    _ => return Err("failed to read directory: " + input_dir)
+  }
+  if entries.length() == 0 {
+    return Err("input directory is empty: " + input_dir)
+  }
+  let candidates = @lib.select_sorted_shards(entries)
+  let shard_paths : Array[String] = []
+  let prefix = if dir == "/" { "/" } else { dir + "/" }
+  for name in candidates {
+    let full = prefix + name
+    let fk = @fs.kind(full) catch { _ => continue }
+    match fk {
+      @fs.FileKind::Directory => continue
+      _ => shard_paths.push(full)
+    }
+  }
+  if shard_paths.length() == 0 {
+    return Err("no .jsonl or .jsonl.gz files found in directory: " + input_dir)
+  }
+  Ok(shard_paths)
+}
