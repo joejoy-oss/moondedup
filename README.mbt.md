@@ -94,7 +94,22 @@ moon build --target native --release
   --quality-filter
 ```
 
-### 3. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
+### 3. Benchmark Decontamination (`--decontaminate`)
+
+Stream a held-out evaluation reference set (`.jsonl` or `.jsonl.gz`, using the same `--field` / `--format` and `--threshold`) into a compact signature index (no raw reference text retained) and remove overlapping training samples. Reference documents never enter the output; removed training records are logged with `"reason": "decontaminated:ref=<id>"` in `--dropped` and counted as `summary.dropped_decontaminated` (with `decontaminate_ref_docs` at top level) in `--report`:
+
+```bash
+./_build/native/release/build/cmd/main/main.exe dedup \
+  --input examples/sample_corpus.jsonl \
+  --decontaminate examples/sample_eval.jsonl \
+  --output /tmp/decontaminated.jsonl \
+  --dropped /tmp/decontaminated_dropped.jsonl \
+  --report /tmp/decontaminated_report.json \
+  --threshold 0.7 \
+  --ngram 4
+```
+
+### 4. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
 
 ```bash
 ./_build/native/release/build/cmd/main/main.exe scurve --threshold 0.8 --num-perm 128

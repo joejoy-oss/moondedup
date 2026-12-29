@@ -12,11 +12,29 @@ import {
 }
 
 // Values
-pub fn dedup_texts(Array[String], config? : DedupConfig) -> DedupResult
+pub fn dedup_texts(Array[String], config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> DedupResult
 
 // Errors
 
 // Types and methods
+pub struct DecontaminationIndex {
+  threshold : Double
+  ngram : Int32
+  verify_jaccard : Bool
+  normalize : Bool
+  params : @minhash.MinHashParams
+  hasher : @minhash.MinHasher
+  lsh : @minhash.LshIndex
+  exact_hashes : @hashmap.HashMap[(UInt64, UInt64), Int32]
+  mut ref_docs : Int32
+}
+pub fn DecontaminationIndex::add_reference(Self, String) -> Int32
+pub fn DecontaminationIndex::check(Self, String) -> Int32?
+pub fn DecontaminationIndex::check_with_key(Self, String, (UInt64, UInt64)) -> Int32?
+pub fn DecontaminationIndex::from_config(DedupConfig) -> Self
+pub fn DecontaminationIndex::new(threshold? : Double, num_perm? : Int32, ngram? : Int32, verify_jaccard? : Bool, seed? : UInt64, normalize? : Bool) -> Self
+pub fn DecontaminationIndex::ref_count(Self) -> Int32
+
 #derive(Eq, @debug.Debug)
 pub(all) struct DedupConfig {
   mode : DedupMode
@@ -46,6 +64,7 @@ pub(all) struct DedupReport {
   total_docs : Int32
   kept_docs : Int32
   dropped_quality : Int32
+  dropped_decontaminated : Int32
   dropped_exact : Int32
   dropped_near : Int32
   cluster_count : Int32
@@ -118,6 +137,7 @@ pub struct StreamingEngine {
   lsh : @minhash.LshIndex?
   sim_index : @simhash.SimHashIndex?
   bloom : @hash.BloomFilter?
+  decontaminator : DecontaminationIndex?
   exact_map : @hashmap.HashMap[(UInt64, UInt64), Array[Int32]]
   exact_keys_order : Array[(UInt64, UInt64)]
   near_to_orig : Array[Int32]
@@ -127,12 +147,13 @@ pub struct StreamingEngine {
   quality_rejects : Map[String, Int32]
   mut total_docs : Int32
   mut dropped_quality : Int32
+  mut dropped_decontaminated : Int32
   mut dropped_exact : Int32
 }
 pub fn StreamingEngine::finalize(Self) -> DedupResult
 pub fn StreamingEngine::ingest(Self, String) -> Int32
 pub fn StreamingEngine::ingest_rejected(Self, String) -> Int32
-pub fn StreamingEngine::new(config? : DedupConfig) -> Self
+pub fn StreamingEngine::new(config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> Self
 
 // Type aliases
 

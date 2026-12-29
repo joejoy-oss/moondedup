@@ -258,6 +258,19 @@ pub fn LshIndex::len(self : LshIndex) -> Int32 {
 }
 
 ///|
+/// Return the stored MinHash signature for `doc_id` if signature storage is enabled.
+pub fn LshIndex::signature_at(
+  self : LshIndex,
+  doc_id : Int32,
+) -> MinHashSignature? {
+  if doc_id < 0 || doc_id >= self.signatures.length() {
+    None
+  } else {
+    self.signatures[doc_id]
+  }
+}
+
+///|
 /// Insert a document signature and return its assigned sequential `doc_id`.
 pub fn LshIndex::insert(self : LshIndex, sig : MinHashSignature) -> Int32 {
   let doc_id = self.doc_count

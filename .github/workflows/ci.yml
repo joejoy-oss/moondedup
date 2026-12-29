@@ -42,7 +42,11 @@ jobs:
             --quality-filter --redact-pii --paragraph-dedup \
             --threshold 0.7 --ngram 4 --keep longest
           gzip -c examples/sample_corpus.jsonl > /tmp/sample.jsonl.gz
+          gzip -c examples/sample_eval.jsonl > /tmp/sample_eval.jsonl.gz
           "$BIN" dedup -i /tmp/sample.jsonl.gz -o /tmp/clean.jsonl.gz \
+            --decontaminate /tmp/sample_eval.jsonl.gz \
+            --dropped /tmp/decontam_dropped.jsonl \
+            --report /tmp/decontam_report.json \
             --quality-filter --threshold 0.7 --ngram 4 --keep longest
           gzip -dc /tmp/clean.jsonl.gz | wc -l
-          cat /tmp/report.json
+          cat /tmp/decontam_report.json

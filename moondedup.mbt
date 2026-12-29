@@ -93,6 +93,7 @@ pub(all) struct DedupReport {
   total_docs : Int32
   kept_docs : Int32
   dropped_quality : Int32
+  dropped_decontaminated : Int32
   dropped_exact : Int32
   dropped_near : Int32
   cluster_count : Int32
@@ -128,6 +129,9 @@ pub fn DedupReport::to_json(self : DedupReport) -> Json {
     ),
     "drop_ratio": Json::number(self.drop_ratio()),
     "dropped_quality": Json::number(self.dropped_quality.to_double()),
+    "dropped_decontaminated": Json::number(
+      self.dropped_decontaminated.to_double(),
+    ),
     "dropped_exact": Json::number(self.dropped_exact.to_double()),
     "dropped_near": Json::number(self.dropped_near.to_double()),
     "cluster_count": Json::number(self.cluster_count.to_double()),
@@ -167,6 +171,7 @@ pub struct StreamingEngine {
   lsh : @minhash.LshIndex?
   sim_index : @simhash.SimHashIndex?
   bloom : @hash.BloomFilter?
+  decontaminator : DecontaminationIndex?
   exact_map : @hashmap.HashMap[(UInt64, UInt64), Array[Int32]]
   exact_keys_order : Array[(UInt64, UInt64)]
   near_to_orig : Array[Int32]
@@ -176,13 +181,15 @@ pub struct StreamingEngine {
   quality_rejects : Map[String, Int32]
   mut total_docs : Int32
   mut dropped_quality : Int32
+  mut dropped_decontaminated : Int32
   mut dropped_exact : Int32
 }
 
 ///|
-/// Initialize a `StreamingEngine` from `DedupConfig`.
+/// Initialize a `StreamingEngine` from `DedupConfig` and an optional `DecontaminationIndex`.
 pub fn StreamingEngine::new(
   config~ : DedupConfig = DedupConfig::default(),
+  decontaminator~ : DecontaminationIndex? = None,
 ) -> StreamingEngine {
   let (fp_w, fn_w) = if config.verify_jaccard { (0.2, 0.8) } else { (0.5, 0.5) }
   let params = @minhash.MinHashParams::from_threshold(
@@ -215,6 +222,7 @@ pub fn StreamingEngine::new(
     lsh,
     sim_index,
     bloom,
+    decontaminator,
     exact_map: @hashmap.HashMap([]),
     exact_keys_order: [],
     near_to_orig: [],
@@ -224,6 +232,7 @@ pub fn StreamingEngine::new(
     quality_rejects: Map([]),
     total_docs: 0,
     dropped_quality: 0,
+    dropped_decontaminated: 0,
     dropped_exact: 0,
   }
 }
@@ -281,6 +290,24 @@ pub fn StreamingEngine::ingest(self : StreamingEngine, text : String) -> Int32 {
     @shingle.normalize_text(text)
   } else {
     text
+  }
+
+  // Benchmark decontamination check (runs before dedup indexing so contaminated
+  // documents are strictly removed and never pollute duplicate clusters).
+  match self.decontaminator {
+    Some(decontam) => {
+      let key = @hash.hash128_string(norm_text)
+      match decontam.check_with_key(text, key) {
+        Some(ref_id) => {
+          self.keep_mask[doc_id] = false
+          self.drop_reasons[doc_id] = "decontaminated:ref=" + ref_id.to_string()
+          self.dropped_decontaminated += 1
+          return doc_id
+        }
+        None => ()
+      }
+    }
+    None => ()
   }
 
   // Exact stage for Exact / ExactBloom / Hybrid
@@ -500,6 +527,7 @@ pub fn StreamingEngine::finalize(self : StreamingEngine) -> DedupResult {
     total_docs: self.total_docs,
     kept_docs,
     dropped_quality: self.dropped_quality,
+    dropped_decontaminated: self.dropped_decontaminated,
     dropped_exact,
     dropped_near,
     cluster_count: clusters.length(),
@@ -518,13 +546,15 @@ pub fn StreamingEngine::finalize(self : StreamingEngine) -> DedupResult {
 }
 
 ///|
-/// High-level in-memory convenience API for deduplicating an array of texts.
+/// High-level in-memory convenience API for deduplicating an array of texts,
+/// optionally decontaminating against an indexed evaluation reference set.
 /// Target-neutral: runs on `native`, `wasm`, `wasm-gc`, and `js`.
 pub fn dedup_texts(
   texts : Array[String],
   config~ : DedupConfig = DedupConfig::default(),
+  decontaminator~ : DecontaminationIndex? = None,
 ) -> DedupResult {
-  let engine = StreamingEngine::new(config~)
+  let engine = StreamingEngine::new(config~, decontaminator~)
   for text in texts {
     ignore(engine.ingest(text))
   }

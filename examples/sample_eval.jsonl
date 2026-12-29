@@ -1,0 +1,2 @@
+{"id": "eval-0", "text": "Large language model pretraining relies on aggressive corpus deduplication to reduce memorization and improve downstream generalization across benchmarks."}
+{"id": "eval-1", "text": "给定一个包含正整数的数组，请设计一个线性时间复杂度的算法找出数组中最长连续递增子序列的长度并给出严格证明。"}

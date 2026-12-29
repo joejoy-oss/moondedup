@@ -26,6 +26,7 @@ pub fn LshIndex::insert(Self, MinHashSignature) -> Int32
 pub fn LshIndex::len(Self) -> Int32
 pub fn LshIndex::new(MinHashParams, store_signatures? : Bool) -> Self
 pub fn LshIndex::query_candidates(Self, MinHashSignature) -> Array[Int32]
+pub fn LshIndex::signature_at(Self, Int32) -> MinHashSignature?
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MinHashParams {

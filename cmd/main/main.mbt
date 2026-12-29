@@ -23,6 +23,7 @@ struct CliOptions {
   mut redact_pii : Bool
   mut paragraph_dedup : Bool
   mut min_para_chars : Int32
+  mut decontaminate_path : String
 }
 
 ///|
@@ -51,6 +52,7 @@ fn CliOptions::default() -> CliOptions {
     redact_pii: false,
     paragraph_dedup: false,
     min_para_chars: 40,
+    decontaminate_path: "",
   }
 }
 
@@ -65,8 +67,9 @@ fn print_usage() -> Unit {
     #|  moondedup help
     #|
     #|DEDUP OPTIONS:
-    #|  -i, --input <PATH>          Input file path (JSONL, ChatML JSONL, or plain text)
-    #|  -o, --output <PATH>         Output file path for kept records
+    #|  -i, --input <PATH>          Input file path (JSONL, ChatML JSONL, or plain text; supports .gz)
+    #|  -o, --output <PATH>         Output file path for kept records (supports .gz)
+    #|      --decontaminate <PATH>  Reference/eval file (.jsonl or .jsonl.gz) to remove overlapping train docs
     #|      --format <FMT>          jsonl | chatml | text  (default: jsonl)
     #|      --field <KEY>           JSON text field name for jsonl format (default: text)
     #|      --mode <MODE>           hybrid | minhash | exact | bloom | simhash (default: hybrid)
@@ -236,6 +239,11 @@ fn parse_args(args : Array[String]) -> Result[CliOptions, String] {
             opts.min_para_chars = @string.parse_int(v) catch {
               _ => return Err("invalid --min-para-chars int: " + v)
             }
+          Err(e) => return Err(e)
+        }
+      "--decontaminate" =>
+        match next_val(arg) {
+          Ok(v) => opts.decontaminate_path = v
           Err(e) => return Err(e)
         }
       _ => return Err("unknown argument: " + arg)
@@ -473,7 +481,29 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     }
   }
   let t0 = @env.now()
-  let engine = @lib.StreamingEngine::new(config~)
+  // Optional Pass 0: stream reference/eval file into compact DecontaminationIndex
+  // (raw reference text is never retained in memory and never enters output).
+  let decontam : @lib.DecontaminationIndex? = if opts.decontaminate_path.length() >
+    0 {
+    let idx = @lib.DecontaminationIndex::from_config(config)
+    for_each_input_line(opts.decontaminate_path, fn(line) {
+      match extract_line_text(line, opts.format, opts.field) {
+        Ok(text) => {
+          let ref_text = if opts.redact_pii {
+            @pii.redact_pii(text).text
+          } else {
+            text
+          }
+          ignore(idx.add_reference(ref_text))
+        }
+        Err(_) => ()
+      }
+    })
+    Some(idx)
+  } else {
+    None
+  }
+  let engine = @lib.StreamingEngine::new(config~, decontaminator=decontam)
   let pdedup_cfg : @lib.ParagraphDedupConfig = {
     min_paragraph_chars: opts.min_para_chars,
     normalize: opts.normalize,
@@ -591,12 +621,18 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     None => Json::null()
   }
 
+  let decontam_refs = match decontam {
+    Some(d) => d.ref_count()
+    None => 0
+  }
+
   let full_report = Json::object({
     "mode": Json::string(opts.mode),
     "format": Json::string(opts.format),
     "keep_policy": Json::string(opts.keep_policy),
     "redact_pii": Json::boolean(opts.redact_pii),
     "paragraph_dedup": Json::boolean(opts.paragraph_dedup),
+    "decontaminate_ref_docs": Json::number(decontam_refs.to_double()),
     "input_bytes": Json::number(input_bytes.to_double()),
     "elapsed_ms": Json::number(total_ms),
     "ingest_ms": Json::number(ingest_ms),
@@ -613,11 +649,16 @@ async fn run_dedup(opts : CliOptions) -> Unit {
 
   println("moondedup completed (\{opts.mode}, \{line_count} docs)")
   println(
-    "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, quality=\{r.dropped_quality})",
+    "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, decontaminated=\{r.dropped_decontaminated}, quality=\{r.dropped_quality})",
   )
   println(
     "  clusters: \{r.cluster_count} (exact=\{r.exact_clusters}, near=\{r.near_clusters}, bands=\{r.bands}, rows=\{r.rows})",
   )
+  if decontam_refs > 0 {
+    println(
+      "  decontaminate: indexed \{decontam_refs} reference docs, dropped \{r.dropped_decontaminated} overlapping train docs",
+    )
+  }
   if opts.redact_pii {
     println("  pii_redactions: \{pii_total}")
   }
