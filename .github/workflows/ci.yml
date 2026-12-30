@@ -69,3 +69,19 @@ jobs:
             --report /tmp/b2_report.json --threshold 0.7 --ngram 4
           cat /tmp/b2_report.json
           ! "$BIN" dedup -i /tmp/batch2_ci.jsonl --load-index /tmp/b1.idx --threshold 0.9 --ngram 4
+          cat examples/sample_corpus.jsonl | "$BIN" dedup -i - -o - \
+            --report /tmp/pipe_report.json --threshold 0.7 --ngram 4 > /tmp/pipe_out.jsonl
+          python3 -c '
+          import json
+          lines = [json.loads(l) for l in open("/tmp/pipe_out.jsonl")]
+          assert len(lines) > 0
+          rep = json.load(open("/tmp/pipe_report.json"))["summary"]
+          assert rep["estimated_tokens_total"] > 0
+          assert rep["estimated_tokens_saved"] == rep["estimated_tokens_total"] - rep["estimated_tokens_kept"]
+          assert sum(rep["language_counts"].values()) == rep["total_docs"]
+          '
+          gzip -c examples/sample_corpus.jsonl | "$BIN" dedup -i - -o - \
+            --threshold 0.7 --ngram 4 > /tmp/pipe_gz_out.jsonl
+          diff -u /tmp/pipe_out.jsonl /tmp/pipe_gz_out.jsonl
+          ! (cat examples/sample_corpus.jsonl | "$BIN" dedup -i - -o - --keep longest)
+

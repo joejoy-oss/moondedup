@@ -148,7 +148,44 @@ Persist deduplication state (128-bit exact hashes, MinHash signatures, SimHash f
   --mode hybrid --threshold 0.8
 ```
 
-### 6. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
+### 6. Unix Pipes (`--input -` / `--output -`) & Audit Report Metrics
+
+Stream directly through Unix pipelines without temporary files. Both plain UTF-8 and gzip-compressed `stdin` streams (auto-detected via RFC 1952 magic bytes) are supported. To avoid buffering raw corpus text in RAM on non-rereadable `stdin`, `--input -` executes in **single-pass online streaming mode** (retaining only compact hashes/signatures and requiring `--keep first`; use `--input <file>` or `--input-dir <dir>` for two-pass `--keep longest` / `--keep quality`). When `--output -` is set, kept records stream cleanly to `stdout` while all human summary logs are routed to `stderr`:
+
+```bash
+# Plain JSONL stdin -> stdout pipe (keeps stdout 100% valid JSONL; logs go to stderr)
+cat examples/sample_corpus.jsonl | \
+  ./_build/native/release/build/cmd/main/main.exe dedup \
+    --input - \
+    --output - \
+    --report /tmp/pipe_report.json \
+    --threshold 0.7 --ngram 4 \
+  > /tmp/pipe_clean.jsonl
+
+# Gzip-compressed stdin stream -> stdout pipe (with decontamination & rolling index)
+gzip -c examples/sample_corpus.jsonl | \
+  ./_build/native/release/build/cmd/main/main.exe dedup \
+    --input - --output - \
+    --decontaminate examples/sample_eval.jsonl \
+    --save-index /tmp/pipe.idx \
+    --report /tmp/pipe_gz_report.json \
+    --threshold 0.7 --ngram 4 \
+  > /tmp/pipe_gz_clean.jsonl
+```
+
+Every `--report <PATH>` JSON summary automatically includes **token savings estimation** and **language breakdown**:
+
+* **Token estimation rule** (`summary.estimated_tokens_total`, `estimated_tokens_kept`, `estimated_tokens_saved`, `estimated_token_save_ratio`):
+  * Each CJK / Kana / Hangul character counts as **1 token**.
+  * All other non-whitespace characters count at **4 characters per token, rounded up** (`(other_non_ws + 3) / 4`).
+* **Language classification rule** (`summary.language_counts` and `summary.language_ratios` across `zh`, `en`, `mixed`, `other`):
+  * Compare token-equivalent Han ideograph weight (`han_weight = han * 4`) against Latin letter count (`latin`):
+  * `han == 0 && latin == 0` → `other`
+  * `han_weight / (han_weight + latin) >= 0.8` → `zh`
+  * `latin / (han_weight + latin) >= 0.8` → `en`
+  * Otherwise (both Chinese and English exceed 20% of token-equivalent script mass) → `mixed`
+
+### 7. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
 
 ```bash
 ./_build/native/release/build/cmd/main/main.exe scurve --threshold 0.8 --num-perm 128

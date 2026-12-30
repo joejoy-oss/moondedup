@@ -79,10 +79,100 @@ async fn for_each_input_line(
 }
 
 ///|
-/// Transparent line writer supporting both plain files and chunked multi-member `.gz` files.
+/// Write a single diagnostic or summary line to `stderr` so `stdout` stays clean
+/// when streaming records via `--output -`.
+async fn write_stderr_line(msg : String) -> Unit {
+  let encoded = @utf8.encode(msg + "\n")
+  @stdio.stderr.write(encoded[:])
+}
+
+///|
+/// Stream non-empty lines from `stdin` with bounded O(1) memory.
+/// Automatically detects Gzip-compressed streams via RFC 1952 magic bytes (`0x1f 0x8b`)
+/// and transparently falls back to plain UTF-8 line streaming otherwise.
+async fn for_each_stdin_line(on_line : async (String) -> Unit) -> Unit {
+  let is_gz = match @stdio.stdin.peek() {
+    Some(first) => @gzip.is_gzip_magic(first)
+    None => return
+  }
+  let line_buf = Buffer(capacity=4096)
+  let chunk_lines : Array[String] = []
+  let push_buffered_line = fn() {
+    let raw_bytes = line_buf.to_bytes()
+    line_buf.reset()
+    let mut end = raw_bytes.length()
+    if end > 0 && raw_bytes[end - 1] == b'\r' {
+      end -= 1
+    }
+    if end > 0 {
+      chunk_lines.push(@utf8.decode_lossy(raw_bytes[:end]))
+    }
+  }
+  let feed_plain_bytes = fn(data : BytesView) {
+    let mut start = 0
+    let n = data.length()
+    for i in 0..<n {
+      if data[i] == b'\n' {
+        if i > start {
+          line_buf.write_bytesview(data[start:i])
+        }
+        push_buffered_line()
+        start = i + 1
+      }
+    }
+    if start < n {
+      line_buf.write_bytesview(data[start:n])
+    }
+  }
+
+  if !is_gz {
+    for ;; {
+      match @stdio.stdin.read() {
+        None => break
+        Some(chunk) => {
+          feed_plain_bytes(chunk[:])
+          for line in chunk_lines {
+            on_line(line)
+          }
+          chunk_lines.clear()
+        }
+      }
+    }
+  } else {
+    let decoder = @gzip.StreamDecoder::new(buffer_size=65536)
+    for ;; {
+      match @stdio.stdin.read() {
+        None => break
+        Some(chunk) => {
+          decoder.feed(chunk[:], feed_plain_bytes)
+          for line in chunk_lines {
+            on_line(line)
+          }
+          chunk_lines.clear()
+        }
+      }
+    }
+    ignore(decoder.finish())
+  }
+  if line_buf.length() > 0 {
+    push_buffered_line()
+    for line in chunk_lines {
+      on_line(line)
+    }
+  }
+}
+
+///|
+enum SinkTarget {
+  FileSink(@fs.File, @io.BufferedWriter[@fs.File])
+  StdoutSink(@io.BufferedWriter[@stdio.Output])
+}
+
+///|
+/// Transparent line writer supporting plain files, chunked multi-member `.gz` files,
+/// and `stdout` (`-`).
 struct LineSink {
-  file : @fs.File
-  writer : @io.BufferedWriter[@fs.File]
+  target : SinkTarget
   gzip_mode : Bool
   gz_chunk_buf : Buffer
   gz_flush_threshold : Int32
@@ -90,6 +180,15 @@ struct LineSink {
 
 ///|
 async fn LineSink::open(path : String) -> LineSink {
+  if path == "-" {
+    let writer = @io.BufferedWriter(@stdio.stdout, size=65536)
+    return {
+      target: StdoutSink(writer),
+      gzip_mode: false,
+      gz_chunk_buf: Buffer(capacity=0),
+      gz_flush_threshold: 262144,
+    }
+  }
   let file = @fs.open(
     path,
     mode=@fs.Mode::WriteOnly,
@@ -98,11 +197,18 @@ async fn LineSink::open(path : String) -> LineSink {
   let writer = @io.BufferedWriter(file, size=65536)
   let gzip_mode = path.has_suffix(".gz")
   {
-    file,
-    writer,
+    target: FileSink(file, writer),
     gzip_mode,
     gz_chunk_buf: Buffer(capacity=if gzip_mode { 262144 } else { 0 }),
     gz_flush_threshold: 262144,
+  }
+}
+
+///|
+async fn LineSink::write_bytes(self : LineSink, data : BytesView) -> Unit {
+  match self.target {
+    FileSink(_, writer) => writer.write(data)
+    StdoutSink(writer) => writer.write(data)
   }
 }
 
@@ -114,7 +220,7 @@ async fn LineSink::flush_gzip_member(self : LineSink) -> Unit {
   let raw = self.gz_chunk_buf.to_bytes()
   self.gz_chunk_buf.reset()
   let gz_frame = @gzip.compress(raw[:])
-  self.writer.write(gz_frame[:])
+  self.write_bytes(gz_frame[:])
 }
 
 ///|
@@ -126,7 +232,7 @@ async fn LineSink::write_line(self : LineSink, line : String) -> Unit {
       self.flush_gzip_member()
     }
   } else {
-    self.writer.write(encoded[:])
+    self.write_bytes(encoded[:])
   }
 }
 
@@ -135,8 +241,13 @@ async fn LineSink::close(self : LineSink) -> Unit {
   if self.gzip_mode {
     self.flush_gzip_member()
   }
-  self.writer.flush()
-  self.file.close()
+  match self.target {
+    FileSink(file, writer) => {
+      writer.flush()
+      file.close()
+    }
+    StdoutSink(writer) => writer.flush()
+  }
 }
 
 ///|

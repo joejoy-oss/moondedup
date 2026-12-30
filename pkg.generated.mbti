@@ -13,9 +13,13 @@ import {
 }
 
 // Values
+pub fn classify_language(String) -> DocLanguage
+
 pub fn dedup_shards(Array[Array[String]], config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> (DedupResult, Array[Int32])
 
 pub fn dedup_texts(Array[String], config? : DedupConfig, decontaminator? : DecontaminationIndex?) -> DedupResult
+
+pub fn estimate_tokens(String) -> Int32
 
 pub fn is_supported_shard_filename(String) -> Bool
 
@@ -112,9 +116,14 @@ pub(all) struct DedupReport {
   bands : Int32
   rows : Int32
   quality_rejects : Map[String, Int32]
+  estimated_tokens_total : Int64
+  estimated_tokens_kept : Int64
+  estimated_tokens_saved : Int64
+  language_counts : LanguageStats
 }
 pub fn DedupReport::drop_ratio(Self) -> Double
 pub fn DedupReport::to_json(Self) -> @json.Json
+pub fn DedupReport::token_save_ratio(Self) -> Double
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DedupResult {
@@ -123,6 +132,15 @@ pub(all) struct DedupResult {
   clusters : Array[DuplicateCluster]
   report : DedupReport
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DocLanguage {
+  Zh
+  En
+  Mixed
+  Other
+}
+pub fn DocLanguage::tag(Self) -> String
 
 type DocMeta
 
@@ -169,6 +187,24 @@ pub(all) enum KeepPolicy {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct LanguageStats {
+  zh : Int32
+  en : Int32
+  mixed : Int32
+  other : Int32
+}
+pub fn LanguageStats::to_counts_json(Self) -> @json.Json
+pub fn LanguageStats::to_ratios_json(Self) -> @json.Json
+pub fn LanguageStats::total(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OnlineDecision {
+  doc_id : Int32
+  keep : Bool
+  drop_reason : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct ParagraphDedupConfig {
   min_paragraph_chars : Int32
   normalize : Bool
@@ -208,20 +244,30 @@ pub struct StreamingEngine {
   exact_keys_order : Array[(UInt64, UInt64)]
   near_to_orig : Array[Int32]
   near_to_exact_key : Array[(UInt64, UInt64)?]
+  online_near_groups : @hashmap.HashMap[Int32, Array[Int32]]
+  online_near_reps_order : Array[Int32]
   metas : Array[DocMeta]
   keep_mask : Array[Bool]
   drop_reasons : Array[String]
   quality_rejects : Map[String, Int32]
+  mut online_mode : Bool
   mut total_docs : Int32
   mut dropped_quality : Int32
   mut dropped_decontaminated : Int32
   mut dropped_historical_exact : Int32
   mut dropped_historical_near : Int32
   mut dropped_exact : Int32
+  mut dropped_near : Int32
+  mut estimated_tokens_total : Int64
+  mut lang_zh : Int32
+  mut lang_en : Int32
+  mut lang_mixed : Int32
+  mut lang_other : Int32
 }
 pub fn StreamingEngine::export_index(Self, DedupResult) -> DedupIndex
 pub fn StreamingEngine::finalize(Self) -> DedupResult
 pub fn StreamingEngine::ingest(Self, String) -> Int32
+pub fn StreamingEngine::ingest_online(Self, String) -> OnlineDecision
 pub fn StreamingEngine::ingest_rejected(Self, String) -> Int32
 pub fn StreamingEngine::new(config? : DedupConfig, decontaminator? : DecontaminationIndex?, retain_for_save? : Bool) -> Self
 pub fn StreamingEngine::with_index(DedupIndex, config? : DedupConfig, decontaminator? : DecontaminationIndex?, retain_for_save? : Bool) -> Self raise IndexError
