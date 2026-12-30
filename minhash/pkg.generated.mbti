@@ -42,8 +42,10 @@ pub fn MinHashParams::from_threshold(Double, num_perm? : Int32, fp_weight? : Dou
 pub struct MinHashSignature {
   values : FixedArray[UInt32]
 }
+pub fn MinHashSignature::from_values(FixedArray[UInt32]) -> Self
 pub fn MinHashSignature::jaccard(Self, Self) -> Double
 pub fn MinHashSignature::length(Self) -> Int32
+pub fn MinHashSignature::values(Self) -> FixedArray[UInt32]
 
 pub struct MinHasher {
   params : MinHashParams

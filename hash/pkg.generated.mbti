@@ -26,14 +26,17 @@ pub struct BloomFilter {
   mut inserted : Int32
 }
 pub fn BloomFilter::bit_len(Self) -> Int32
+pub fn BloomFilter::clone(Self) -> Self
 pub fn BloomFilter::contains(Self, String) -> Bool
 pub fn BloomFilter::contains_hash(Self, UInt64, UInt64) -> Bool
 pub fn BloomFilter::count(Self) -> Int32
 pub fn BloomFilter::fill_ratio(Self) -> Double
+pub fn BloomFilter::from_raw(FixedArray[UInt64], Int32, Int32) -> Self
 pub fn BloomFilter::hash_count(Self) -> Int32
 pub fn BloomFilter::insert_and_check(Self, String) -> Bool
 pub fn BloomFilter::insert_and_check_hash(Self, UInt64, UInt64) -> Bool
 pub fn BloomFilter::new(Int32, false_positive_rate? : Double) -> Self
+pub fn BloomFilter::words(Self) -> FixedArray[UInt64]
 
 // Type aliases
 

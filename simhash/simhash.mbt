@@ -96,6 +96,25 @@ pub fn SimHashIndex::insert(self : SimHashIndex, fp : UInt64) -> Int32 {
 }
 
 ///|
+/// Number of indexed SimHash fingerprints.
+pub fn SimHashIndex::len(self : SimHashIndex) -> Int32 {
+  self.fingerprints.length()
+}
+
+///|
+/// Retrieve the indexed 64-bit fingerprint at `doc_id`.
+pub fn SimHashIndex::fingerprint_at(
+  self : SimHashIndex,
+  doc_id : Int32,
+) -> UInt64? {
+  if doc_id < 0 || doc_id >= self.fingerprints.length() {
+    None
+  } else {
+    Some(self.fingerprints[doc_id])
+  }
+}
+
+///|
 /// Query all indexed `doc_id`s within Hamming distance `<= max_hamming` of `fp`.
 pub fn SimHashIndex::query(self : SimHashIndex, fp : UInt64) -> Array[Int32] {
   let seen : @hashmap.HashMap[Int32, Bool] = @hashmap.HashMap([])

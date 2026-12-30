@@ -94,6 +94,8 @@ pub(all) struct DedupReport {
   kept_docs : Int32
   dropped_quality : Int32
   dropped_decontaminated : Int32
+  dropped_historical_exact : Int32
+  dropped_historical_near : Int32
   dropped_exact : Int32
   dropped_near : Int32
   cluster_count : Int32
@@ -121,6 +123,8 @@ pub fn DedupReport::to_json(self : DedupReport) -> Json {
   self.quality_rejects.each(fn(k, v) {
     rejects_obj[k] = Json::number(v.to_double())
   })
+  let dropped_historical = self.dropped_historical_exact +
+    self.dropped_historical_near
   Json::object({
     "total_docs": Json::number(self.total_docs.to_double()),
     "kept_docs": Json::number(self.kept_docs.to_double()),
@@ -131,6 +135,13 @@ pub fn DedupReport::to_json(self : DedupReport) -> Json {
     "dropped_quality": Json::number(self.dropped_quality.to_double()),
     "dropped_decontaminated": Json::number(
       self.dropped_decontaminated.to_double(),
+    ),
+    "dropped_historical": Json::number(dropped_historical.to_double()),
+    "dropped_historical_exact": Json::number(
+      self.dropped_historical_exact.to_double(),
+    ),
+    "dropped_historical_near": Json::number(
+      self.dropped_historical_near.to_double(),
     ),
     "dropped_exact": Json::number(self.dropped_exact.to_double()),
     "dropped_near": Json::number(self.dropped_near.to_double()),
@@ -172,9 +183,11 @@ pub struct StreamingEngine {
   sim_index : @simhash.SimHashIndex?
   bloom : @hash.BloomFilter?
   decontaminator : DecontaminationIndex?
+  base_index : DedupIndex?
   exact_map : @hashmap.HashMap[(UInt64, UInt64), Array[Int32]]
   exact_keys_order : Array[(UInt64, UInt64)]
   near_to_orig : Array[Int32]
+  near_to_exact_key : Array[(UInt64, UInt64)?]
   metas : Array[DocMeta]
   keep_mask : Array[Bool]
   drop_reasons : Array[String]
@@ -182,14 +195,17 @@ pub struct StreamingEngine {
   mut total_docs : Int32
   mut dropped_quality : Int32
   mut dropped_decontaminated : Int32
+  mut dropped_historical_exact : Int32
+  mut dropped_historical_near : Int32
   mut dropped_exact : Int32
 }
 
 ///|
-/// Initialize a `StreamingEngine` from `DedupConfig` and an optional `DecontaminationIndex`.
-pub fn StreamingEngine::new(
-  config~ : DedupConfig = DedupConfig::default(),
-  decontaminator~ : DecontaminationIndex? = None,
+fn build_streaming_engine(
+  config : DedupConfig,
+  decontaminator : DecontaminationIndex?,
+  base_index : DedupIndex?,
+  retain_for_save : Bool,
 ) -> StreamingEngine {
   let (fp_w, fn_w) = if config.verify_jaccard { (0.2, 0.8) } else { (0.5, 0.5) }
   let params = @minhash.MinHashParams::from_threshold(
@@ -202,7 +218,10 @@ pub fn StreamingEngine::new(
   let lsh = match config.mode {
     MinHash | Hybrid =>
       Some(
-        @minhash.LshIndex::new(params, store_signatures=config.verify_jaccard),
+        @minhash.LshIndex::new(
+          params,
+          store_signatures=config.verify_jaccard || retain_for_save,
+        ),
       )
     _ => None
   }
@@ -212,7 +231,18 @@ pub fn StreamingEngine::new(
   }
   let bloom = match config.mode {
     ExactBloom(expected_items~, fpr~) =>
-      Some(@hash.BloomFilter::new(expected_items, false_positive_rate=fpr))
+      match base_index {
+        Some(hist) =>
+          match hist.bloom {
+            Some(bf) => Some(bf.clone())
+            None =>
+              Some(
+                @hash.BloomFilter::new(expected_items, false_positive_rate=fpr),
+              )
+          }
+        None =>
+          Some(@hash.BloomFilter::new(expected_items, false_positive_rate=fpr))
+      }
     _ => None
   }
   {
@@ -223,9 +253,11 @@ pub fn StreamingEngine::new(
     sim_index,
     bloom,
     decontaminator,
+    base_index,
     exact_map: @hashmap.HashMap([]),
     exact_keys_order: [],
     near_to_orig: [],
+    near_to_exact_key: [],
     metas: [],
     keep_mask: [],
     drop_reasons: [],
@@ -233,8 +265,38 @@ pub fn StreamingEngine::new(
     total_docs: 0,
     dropped_quality: 0,
     dropped_decontaminated: 0,
+    dropped_historical_exact: 0,
+    dropped_historical_near: 0,
     dropped_exact: 0,
   }
+}
+
+///|
+/// Initialize a `StreamingEngine` from `DedupConfig` and an optional `DecontaminationIndex`.
+pub fn StreamingEngine::new(
+  config~ : DedupConfig = DedupConfig::default(),
+  decontaminator~ : DecontaminationIndex? = None,
+  retain_for_save~ : Bool = false,
+) -> StreamingEngine {
+  build_streaming_engine(config, decontaminator, None, retain_for_save)
+}
+
+///|
+/// Initialize a `StreamingEngine` against a persisted historical `DedupIndex`.
+/// Strictly validates that `base_index` parameters match `config` before accepting any input.
+pub fn StreamingEngine::with_index(
+  base_index : DedupIndex,
+  config~ : DedupConfig = DedupConfig::default(),
+  decontaminator~ : DecontaminationIndex? = None,
+  retain_for_save~ : Bool = false,
+) -> StreamingEngine raise IndexError {
+  base_index.validate_against(config)
+  build_streaming_engine(
+    config,
+    decontaminator,
+    Some(base_index),
+    retain_for_save,
+  )
 }
 
 ///|
@@ -291,13 +353,13 @@ pub fn StreamingEngine::ingest(self : StreamingEngine, text : String) -> Int32 {
   } else {
     text
   }
+  let exact_key = @hash.hash128_string(norm_text)
 
   // Benchmark decontamination check (runs before dedup indexing so contaminated
   // documents are strictly removed and never pollute duplicate clusters).
   match self.decontaminator {
-    Some(decontam) => {
-      let key = @hash.hash128_string(norm_text)
-      match decontam.check_with_key(text, key) {
+    Some(decontam) =>
+      match decontam.check_with_key(text, exact_key) {
         Some(ref_id) => {
           self.keep_mask[doc_id] = false
           self.drop_reasons[doc_id] = "decontaminated:ref=" + ref_id.to_string()
@@ -306,43 +368,51 @@ pub fn StreamingEngine::ingest(self : StreamingEngine, text : String) -> Int32 {
         }
         None => ()
       }
-    }
     None => ()
   }
 
-  // Exact stage for Exact / ExactBloom / Hybrid
   match self.config.mode {
-    ExactBloom(..) =>
+    ExactBloom(..) => {
+      match self.base_index {
+        Some(hist) =>
+          if hist.contains_bloom(exact_key) {
+            self.keep_mask[doc_id] = false
+            self.drop_reasons[doc_id] = "historical_exact"
+            self.dropped_historical_exact += 1
+            return doc_id
+          }
+        None => ()
+      }
       match self.bloom {
         Some(bf) =>
-          if bf.insert_and_check(norm_text) {
+          if bf.insert_and_check_hash(exact_key.0, exact_key.1) {
             self.keep_mask[doc_id] = false
             self.drop_reasons[doc_id] = "exact_bloom"
             self.dropped_exact += 1
           }
         None => ()
       }
-    Exact | Hybrid => {
-      let key = @hash.hash128_string(norm_text)
-      match self.exact_map.get(key) {
-        Some(group) => {
-          group.push(doc_id)
-          // In Hybrid mode, skip near-indexing exact duplicates — exact cluster
-          // resolution in finalize() picks the best survivor across the group.
-          return doc_id
-        }
+    }
+    Exact => {
+      match self.base_index {
+        Some(hist) =>
+          if hist.contains_exact(exact_key) {
+            self.keep_mask[doc_id] = false
+            self.drop_reasons[doc_id] = "historical_exact"
+            self.dropped_historical_exact += 1
+            return doc_id
+          }
+        None => ()
+      }
+      match self.exact_map.get(exact_key) {
+        Some(group) => group.push(doc_id)
         None => {
-          self.exact_map.set(key, [doc_id])
-          self.exact_keys_order.push(key)
+          self.exact_map.set(exact_key, [doc_id])
+          self.exact_keys_order.push(exact_key)
         }
       }
     }
-    _ => ()
-  }
-
-  // Near-duplicate indexing stage for MinHash / Hybrid / SimHash
-  match self.config.mode {
-    MinHash | Hybrid =>
+    MinHash =>
       match self.lsh {
         Some(index) => {
           let shingles = @shingle.shingle_hashes(
@@ -351,11 +421,67 @@ pub fn StreamingEngine::ingest(self : StreamingEngine, text : String) -> Int32 {
             normalize=self.config.normalize,
           )
           let sig = self.hasher.signature(shingles)
+          match self.base_index {
+            Some(hist) =>
+              if hist.matches_minhash(sig) {
+                self.keep_mask[doc_id] = false
+                self.drop_reasons[doc_id] = "historical_near:minhash"
+                self.dropped_historical_near += 1
+                return doc_id
+              }
+            None => ()
+          }
           ignore(index.insert(sig))
           self.near_to_orig.push(doc_id)
+          self.near_to_exact_key.push(None)
         }
         None => ()
       }
+    Hybrid => {
+      match self.base_index {
+        Some(hist) =>
+          if hist.contains_exact(exact_key) {
+            self.keep_mask[doc_id] = false
+            self.drop_reasons[doc_id] = "historical_exact"
+            self.dropped_historical_exact += 1
+            return doc_id
+          }
+        None => ()
+      }
+      match self.exact_map.get(exact_key) {
+        Some(group) => {
+          group.push(doc_id)
+          return doc_id
+        }
+        None => ()
+      }
+      match self.lsh {
+        Some(index) => {
+          let shingles = @shingle.shingle_hashes(
+            text,
+            ngram=self.config.ngram,
+            normalize=self.config.normalize,
+          )
+          let sig = self.hasher.signature(shingles)
+          match self.base_index {
+            Some(hist) =>
+              if hist.matches_minhash(sig) {
+                self.keep_mask[doc_id] = false
+                self.drop_reasons[doc_id] = "historical_near:minhash"
+                self.dropped_historical_near += 1
+                return doc_id
+              }
+            None => ()
+          }
+          self.exact_map.set(exact_key, [doc_id])
+          self.exact_keys_order.push(exact_key)
+          ignore(index.insert(sig))
+          self.near_to_orig.push(doc_id)
+          self.near_to_exact_key.push(Some(exact_key))
+        }
+        None => ()
+      }
+    }
     SimHash(..) =>
       match self.sim_index {
         Some(index) => {
@@ -365,12 +491,22 @@ pub fn StreamingEngine::ingest(self : StreamingEngine, text : String) -> Int32 {
             normalize=self.config.normalize,
           )
           let fp = @simhash.simhash64(shingles)
+          match self.base_index {
+            Some(hist) =>
+              if hist.matches_simhash(fp) {
+                self.keep_mask[doc_id] = false
+                self.drop_reasons[doc_id] = "historical_near:simhash"
+                self.dropped_historical_near += 1
+                return doc_id
+              }
+            None => ()
+          }
           ignore(index.insert(fp))
           self.near_to_orig.push(doc_id)
+          self.near_to_exact_key.push(None)
         }
         None => ()
       }
-    _ => ()
   }
 
   doc_id
@@ -528,6 +664,8 @@ pub fn StreamingEngine::finalize(self : StreamingEngine) -> DedupResult {
     kept_docs,
     dropped_quality: self.dropped_quality,
     dropped_decontaminated: self.dropped_decontaminated,
+    dropped_historical_exact: self.dropped_historical_exact,
+    dropped_historical_near: self.dropped_historical_near,
     dropped_exact,
     dropped_near,
     cluster_count: clusters.length(),
@@ -543,6 +681,142 @@ pub fn StreamingEngine::finalize(self : StreamingEngine) -> DedupResult {
     clusters,
     report,
   }
+}
+
+///|
+/// Export a merged, compact `DedupIndex` combining any loaded historical `base_index`
+/// with all surviving (kept) documents from this batch for rolling incremental persistence.
+pub fn StreamingEngine::export_index(
+  self : StreamingEngine,
+  result : DedupResult,
+) -> DedupIndex {
+  let exact_hashes : Array[(UInt64, UInt64)] = []
+  let minhash_sigs : Array[@minhash.MinHashSignature] = []
+  let simhash_fps : Array[UInt64] = []
+  let mut base_docs = 0
+
+  match self.base_index {
+    Some(hist) => {
+      base_docs = hist.doc_count()
+      for k in hist.exact_hashes {
+        exact_hashes.push(k)
+      }
+      for s in hist.minhash_sigs {
+        minhash_sigs.push(s)
+      }
+      for fp in hist.simhash_fps {
+        simhash_fps.push(fp)
+      }
+    }
+    None => ()
+  }
+
+  // Export newly kept exact hashes (Exact / Hybrid)
+  match self.config.mode {
+    Exact | Hybrid =>
+      for key in self.exact_keys_order {
+        match self.exact_map.get(key) {
+          Some(group) => {
+            let mut any_kept = false
+            for id in group {
+              if id < result.keep_mask.length() && result.keep_mask[id] {
+                any_kept = true
+                break
+              }
+            }
+            if any_kept {
+              exact_hashes.push(key)
+            }
+          }
+          None => ()
+        }
+      }
+    _ => ()
+  }
+
+  // Export newly kept MinHash signatures (MinHash / Hybrid)
+  match self.config.mode {
+    MinHash | Hybrid =>
+      match self.lsh {
+        Some(index) =>
+          for local_id in 0..<self.near_to_orig.length() {
+            let orig_id = self.near_to_orig[local_id]
+            let mut survived = orig_id < result.keep_mask.length() &&
+              result.keep_mask[orig_id]
+            if !survived {
+              // In Hybrid mode, another exact-duplicate member in the same exact group
+              // may have won under KeepPolicy::Longest / HighestQuality.
+              match self.near_to_exact_key[local_id] {
+                Some(ekey) =>
+                  match self.exact_map.get(ekey) {
+                    Some(group) =>
+                      for id in group {
+                        if id < result.keep_mask.length() &&
+                          result.keep_mask[id] {
+                          survived = true
+                          break
+                        }
+                      }
+                    None => ()
+                  }
+                None => ()
+              }
+            }
+            if survived {
+              match index.signature_at(local_id) {
+                Some(sig) => minhash_sigs.push(sig)
+                None => ()
+              }
+            }
+          }
+        None => ()
+      }
+    _ => ()
+  }
+
+  // Export newly kept SimHash fingerprints
+  match self.config.mode {
+    SimHash(..) =>
+      match self.sim_index {
+        Some(index) =>
+          for local_id in 0..<self.near_to_orig.length() {
+            let orig_id = self.near_to_orig[local_id]
+            if orig_id < result.keep_mask.length() && result.keep_mask[orig_id] {
+              match index.fingerprint_at(local_id) {
+                Some(fp) => simhash_fps.push(fp)
+                None => ()
+              }
+            }
+          }
+        None => ()
+      }
+    _ => ()
+  }
+
+  let bloom_out : @hash.BloomFilter? = match self.config.mode {
+    ExactBloom(..) =>
+      match self.bloom {
+        Some(bf) => Some(bf.clone())
+        None => None
+      }
+    _ => None
+  }
+
+  let header : IndexHeader = {
+    version: INDEX_FORMAT_VERSION,
+    mode_name: mode_to_name(self.config.mode),
+    threshold: self.config.threshold,
+    num_perm: self.config.num_perm,
+    ngram: self.config.ngram,
+    max_hamming: mode_max_hamming(self.config.mode),
+    seed: self.config.seed,
+    verify_jaccard: self.config.verify_jaccard,
+    normalize: self.config.normalize,
+    doc_count: base_docs + result.report.kept_docs,
+  }
+  DedupIndex::from_parts(
+    header, exact_hashes, minhash_sigs, simhash_fps, bloom_out,
+  )
 }
 
 ///|

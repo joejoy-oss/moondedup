@@ -125,7 +125,30 @@ Scan all `.jsonl` and `.jsonl.gz` shards inside a directory in deterministic sor
   --keep longest
 ```
 
-### 5. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
+### 5. Incremental Index Persistence (`--save-index` / `--load-index`)
+
+Persist deduplication state (128-bit exact hashes, MinHash signatures, SimHash fingerprints, or Bloom Filter bitset) into a compact, versioned, CRC32-verified binary file (`MDUPIDX`) streamed to disk. Load a historical index on subsequent batches to deduplicate against both history and within-batch duplicates, or combine `--load-index` and `--save-index` for rolling incremental updates. Mismatched parameters (`--mode`, `--threshold`, `--ngram`, `--num-perm`, `--max-hamming`, `--no-normalize`) or corrupted files fail immediately with a clear error. Historical drops are tagged `historical_exact` / `historical_near:*` in `--dropped` and counted as `summary.dropped_historical` (`dropped_historical_exact`, `dropped_historical_near`) with top-level `loaded_index_docs` and `saved_index_docs` in `--report`:
+
+```bash
+# Batch 1: deduplicate and save compact binary index
+./_build/native/release/build/cmd/main/main.exe dedup \
+  --input batch1.jsonl \
+  --output batch1_clean.jsonl \
+  --save-index /tmp/corpus.idx \
+  --mode hybrid --threshold 0.8
+
+# Batch 2: load historical index, drop cross-batch duplicates, and save rolled-up index
+./_build/native/release/build/cmd/main/main.exe dedup \
+  --input batch2.jsonl \
+  --load-index /tmp/corpus.idx \
+  --save-index /tmp/corpus_v2.idx \
+  --output batch2_clean.jsonl \
+  --dropped /tmp/batch2_dropped.jsonl \
+  --report /tmp/batch2_report.json \
+  --mode hybrid --threshold 0.8
+```
+
+### 6. Inspect Optimal LSH `(bands, rows)` and Theoretical S-Curve
 
 ```bash
 ./_build/native/release/build/cmd/main/main.exe scurve --threshold 0.8 --num-perm 128

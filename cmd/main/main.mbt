@@ -25,6 +25,8 @@ struct CliOptions {
   mut paragraph_dedup : Bool
   mut min_para_chars : Int32
   mut decontaminate_path : String
+  mut save_index_path : String
+  mut load_index_path : String
 }
 
 ///|
@@ -55,6 +57,8 @@ fn CliOptions::default() -> CliOptions {
     paragraph_dedup: false,
     min_para_chars: 40,
     decontaminate_path: "",
+    save_index_path: "",
+    load_index_path: "",
   }
 }
 
@@ -73,6 +77,8 @@ fn print_usage() -> Unit {
     #|      --input-dir <DIR>       Directory of .jsonl / .jsonl.gz shards for cross-shard dedup (mutually exclusive with --input)
     #|  -o, --output <PATH>         Output file path for kept records (supports .gz)
     #|      --decontaminate <PATH>  Reference/eval file (.jsonl or .jsonl.gz) to remove overlapping train docs
+    #|      --load-index <PATH>     Load persisted binary dedup index for incremental deduplication
+    #|      --save-index <PATH>     Save compact binary dedup index (merges with --load-index if provided)
     #|      --format <FMT>          jsonl | chatml | text  (default: jsonl)
     #|      --field <KEY>           JSON text field name for jsonl format (default: text)
     #|      --mode <MODE>           hybrid | minhash | exact | bloom | simhash (default: hybrid)
@@ -252,6 +258,16 @@ fn parse_args(args : Array[String]) -> Result[CliOptions, String] {
       "--decontaminate" =>
         match next_val(arg) {
           Ok(v) => opts.decontaminate_path = v
+          Err(e) => return Err(e)
+        }
+      "--save-index" =>
+        match next_val(arg) {
+          Ok(v) => opts.save_index_path = v
+          Err(e) => return Err(e)
+        }
+      "--load-index" =>
+        match next_val(arg) {
+          Ok(v) => opts.load_index_path = v
           Err(e) => return Err(e)
         }
       _ => return Err("unknown argument: " + arg)
@@ -515,7 +531,38 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   } else {
     None
   }
-  let engine = @lib.StreamingEngine::new(config~, decontaminator=decontam)
+  let loaded_index : @lib.DedupIndex? = if opts.load_index_path.length() > 0 {
+    match load_index_file(opts.load_index_path) {
+      Ok(idx) => Some(idx)
+      Err(msg) => {
+        println("Error: " + msg)
+        @env.exit(1)
+      }
+    }
+  } else {
+    None
+  }
+  let retain_for_save = opts.save_index_path.length() > 0
+  let engine = match loaded_index {
+    Some(base) =>
+      @lib.StreamingEngine::with_index(
+        base,
+        config~,
+        decontaminator=decontam,
+        retain_for_save~,
+      ) catch {
+        e => {
+          println("Error: " + e.message())
+          @env.exit(1)
+        }
+      }
+    None =>
+      @lib.StreamingEngine::new(
+        config~,
+        decontaminator=decontam,
+        retain_for_save~,
+      )
+  }
   let pdedup_cfg : @lib.ParagraphDedupConfig = {
     min_paragraph_chars: opts.min_para_chars,
     normalize: opts.normalize,
@@ -619,6 +666,15 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     cs.close()
   }
 
+  // Optional incremental index persistence (compact binary + CRC32)
+  let saved_index_docs = if opts.save_index_path.length() > 0 {
+    let merged_index = engine.export_index(result)
+    save_index_file(opts.save_index_path, merged_index)
+    merged_index.doc_count()
+  } else {
+    0
+  }
+
   let t3 = @env.now()
   let total_ms = (t3 - t0).to_double()
   let ingest_ms = (t1 - t0).to_double()
@@ -641,6 +697,10 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     Some(d) => d.ref_count()
     None => 0
   }
+  let loaded_index_docs = match loaded_index {
+    Some(idx) => idx.doc_count()
+    None => 0
+  }
   let shards_json : Array[Json] = []
   for p in shard_paths {
     shards_json.push(Json::string(p))
@@ -655,6 +715,8 @@ async fn run_dedup(opts : CliOptions) -> Unit {
     "shards_processed": Json::number(shard_paths.length().to_double()),
     "shards": Json::array(shards_json),
     "decontaminate_ref_docs": Json::number(decontam_refs.to_double()),
+    "loaded_index_docs": Json::number(loaded_index_docs.to_double()),
+    "saved_index_docs": Json::number(saved_index_docs.to_double()),
     "input_bytes": Json::number(input_bytes.to_double()),
     "elapsed_ms": Json::number(total_ms),
     "ingest_ms": Json::number(ingest_ms),
@@ -672,12 +734,18 @@ async fn run_dedup(opts : CliOptions) -> Unit {
   println(
     "moondedup completed (\{opts.mode}, \{shard_paths.length()} shard(s), \{line_count} docs)",
   )
+  let dropped_hist = r.dropped_historical_exact + r.dropped_historical_near
   println(
-    "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, decontaminated=\{r.dropped_decontaminated}, quality=\{r.dropped_quality})",
+    "  kept: \{r.kept_docs} / \{r.total_docs} (dropped \{r.total_docs - r.kept_docs}: exact=\{r.dropped_exact}, near=\{r.dropped_near}, historical=\{dropped_hist}, decontaminated=\{r.dropped_decontaminated}, quality=\{r.dropped_quality})",
   )
   println(
     "  clusters: \{r.cluster_count} (exact=\{r.exact_clusters}, near=\{r.near_clusters}, bands=\{r.bands}, rows=\{r.rows})",
   )
+  if loaded_index_docs > 0 || saved_index_docs > 0 {
+    println(
+      "  index: loaded=\{loaded_index_docs} docs, saved=\{saved_index_docs} docs (historical_exact=\{r.dropped_historical_exact}, historical_near=\{r.dropped_historical_near})",
+    )
+  }
   if decontam_refs > 0 {
     println(
       "  decontaminate: indexed \{decontam_refs} reference docs, dropped \{r.dropped_decontaminated} overlapping train docs",

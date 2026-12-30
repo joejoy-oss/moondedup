@@ -4,5 +4,6 @@ import {
   "joejoy-oss/moondedup/quality",
   "joejoy-oss/moondedup/shingle",
   "joejoy-oss/moondedup/simhash",
+  "moonbitlang/core/hash/crc32",
   "moonbitlang/core/hashmap",
 }

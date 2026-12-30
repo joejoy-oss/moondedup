@@ -60,3 +60,12 @@ jobs:
           ! "$BIN" dedup --input-dir /tmp/empty_ci
           touch /tmp/nomatch_ci/notes.txt
           ! "$BIN" dedup --input-dir /tmp/nomatch_ci
+          head -n 3 examples/sample_corpus.jsonl > /tmp/batch1_ci.jsonl
+          tail -n +4 examples/sample_corpus.jsonl > /tmp/batch2_ci.jsonl
+          "$BIN" dedup -i /tmp/batch1_ci.jsonl -o /tmp/b1_out.jsonl \
+            --save-index /tmp/b1.idx --threshold 0.7 --ngram 4
+          "$BIN" dedup -i /tmp/batch2_ci.jsonl --load-index /tmp/b1.idx \
+            --save-index /tmp/b2.idx -o /tmp/b2_out.jsonl \
+            --report /tmp/b2_report.json --threshold 0.7 --ngram 4
+          cat /tmp/b2_report.json
+          ! "$BIN" dedup -i /tmp/batch2_ci.jsonl --load-index /tmp/b1.idx --threshold 0.9 --ngram 4

@@ -126,3 +126,44 @@ pub fn BloomFilter::contains(self : BloomFilter, s : String) -> Bool {
   let (h1, h2) = hash128_string(s)
   self.contains_hash(h1, h2)
 }
+
+///|
+/// Return the underlying 64-bit word array backing the Bloom Filter bitset.
+pub fn BloomFilter::words(self : BloomFilter) -> FixedArray[UInt64] {
+  self.bits
+}
+
+///|
+/// Deep-copy the Bloom Filter bitset for rolling incremental persistence.
+pub fn BloomFilter::clone(self : BloomFilter) -> BloomFilter {
+  let n = self.bits.length()
+  let copy = FixedArray::make(n, 0UL)
+  for i in 0..<n {
+    copy[i] = self.bits[i]
+  }
+  {
+    bits: copy,
+    num_bits: self.num_bits,
+    num_hashes: self.num_hashes,
+    inserted: self.inserted,
+  }
+}
+
+///|
+/// Reconstruct a `BloomFilter` from raw bitset words, hash count, and inserted count.
+pub fn BloomFilter::from_raw(
+  words : FixedArray[UInt64],
+  num_hashes : Int32,
+  inserted : Int32,
+) -> BloomFilter {
+  let wlen = if words.length() < 1 { 1 } else { words.length() }
+  let bits = if words.length() < 1 { FixedArray::make(1, 0UL) } else { words }
+  let k = if num_hashes < 1 {
+    1
+  } else if num_hashes > 16 {
+    16
+  } else {
+    num_hashes
+  }
+  { bits, num_bits: wlen * 64, num_hashes: k, inserted, }
+}

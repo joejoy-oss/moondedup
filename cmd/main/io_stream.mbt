@@ -212,3 +212,38 @@ async fn resolve_input_shards(
   }
   Ok(shard_paths)
 }
+
+///|
+/// Stream-write a compact binary `DedupIndex` to `path` in ~32 KB chunks with O(1) buffer memory.
+async fn save_index_file(path : String, index : @lib.DedupIndex) -> Unit {
+  let file = @fs.open(
+    path,
+    mode=@fs.Mode::WriteOnly,
+    create_mode=@fs.CreateMode::CreateOrTruncate,
+  )
+  let writer = @io.BufferedWriter(file, size=65536)
+  let encoder = @lib.IndexEncoder::new(index, chunk_size=32768)
+  for ;; {
+    match encoder.next_chunk() {
+      None => break
+      Some(chunk) => writer.write(chunk[:])
+    }
+  }
+  writer.flush()
+  file.close()
+}
+
+///|
+/// Load and integrity-check a persisted binary `DedupIndex` from `path`.
+async fn load_index_file(path : String) -> Result[@lib.DedupIndex, String] {
+  if !@fs.exists(path) {
+    return Err("index file does not exist: " + path)
+  }
+  let bytes = @fs.read_binary(path) catch {
+    _ => return Err("failed to read index file: " + path)
+  }
+  let idx = @lib.DedupIndex::from_bytes(bytes[:]) catch {
+    e => return Err(e.message())
+  }
+  Ok(idx)
+}

@@ -128,6 +128,20 @@ pub fn MinHashSignature::length(self : MinHashSignature) -> Int32 {
 }
 
 ///|
+/// Access the underlying 32-bit permutation values for compact serialization.
+pub fn MinHashSignature::values(self : MinHashSignature) -> FixedArray[UInt32] {
+  self.values
+}
+
+///|
+/// Reconstruct a `MinHashSignature` from a `FixedArray[UInt32]`.
+pub fn MinHashSignature::from_values(
+  values : FixedArray[UInt32],
+) -> MinHashSignature {
+  { values, }
+}
+
+///|
 /// Estimate Jaccard similarity between two signatures of equal length.
 pub fn MinHashSignature::jaccard(
   self : MinHashSignature,

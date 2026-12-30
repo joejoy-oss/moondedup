@@ -22,7 +22,9 @@ pub struct SimHashIndex {
   fingerprints : Array[UInt64]
 }
 pub fn SimHashIndex::build_clusters(Self) -> Array[Array[Int32]]
+pub fn SimHashIndex::fingerprint_at(Self, Int32) -> UInt64?
 pub fn SimHashIndex::insert(Self, UInt64) -> Int32
+pub fn SimHashIndex::len(Self) -> Int32
 pub fn SimHashIndex::new(max_hamming? : Int32) -> Self
 pub fn SimHashIndex::query(Self, UInt64) -> Array[Int32]
 
